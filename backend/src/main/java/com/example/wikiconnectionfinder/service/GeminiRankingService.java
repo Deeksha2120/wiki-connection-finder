@@ -1,30 +1,138 @@
 package com.example.wikiconnectionfinder.service;
 
+import java.time.Clock;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 import com.example.wikiconnectionfinder.client.GeminiClient;
 import com.example.wikiconnectionfinder.client.GeminiRankingResult;
+import com.example.wikiconnectionfinder.exception.GeminiUpstreamException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClientResponseException;
 
 @Service
 public class GeminiRankingService {
+    private static final Logger log = LoggerFactory.getLogger(GeminiRankingService.class);
     private static final int MAX_RESULTS = 20;
+    private static final long MINUTE_MS = 60_000;
 
     private final GeminiClient geminiClient;
+    private final List<ModelState> models;
+    private final int requestsPerMinute;
+    private final Clock clock;
 
-    public GeminiRankingService(GeminiClient geminiClient) {
+    @Autowired
+    public GeminiRankingService(GeminiClient geminiClient, @Value("${gemini.models}") String models,
+            @Value("${gemini.requests-per-minute-per-model:15}") int requestsPerMinute) {
+        this(geminiClient, models, requestsPerMinute, Clock.systemUTC());
+    }
+
+    GeminiRankingService(GeminiClient geminiClient, String models, int requestsPerMinute, Clock clock) {
         this.geminiClient = geminiClient;
+        this.models = Arrays.stream(models.split(",")).map(String::trim).filter(model -> !model.isEmpty())
+                .distinct().map(ModelState::new).toList();
+        if (this.models.isEmpty() || requestsPerMinute < 1) {
+            throw new IllegalArgumentException("Gemini model list and request limit must be configured");
+        }
+        this.requestsPerMinute = requestsPerMinute;
+        this.clock = clock;
     }
 
     public RankingResult rank(String currentTitle, String targetTitle, List<String> candidates) {
+        return rank(currentTitle, targetTitle, candidates, new Session(2, () -> false));
+    }
+
+    RankingResult rank(String currentTitle, String targetTitle, List<String> candidates, Session session) {
         if (candidates.isEmpty()) {
             return new RankingResult(List.of(), 0, 0);
         }
-        GeminiRankingResult geminiResult = geminiClient.rank(
-                currentTitle, targetTitle, candidates, MAX_RESULTS);
+        int initialAttempts = session.attempts;
+        long initialLatency = session.latencyMs;
+        GeminiUpstreamException lastFailure = null;
+        ModelState previous = null;
+        while (session.attempts - initialAttempts < 2 && session.canAttempt()) {
+            ModelState model = selectModel(session.preferred, previous);
+            if (model == null) {
+                break;
+            }
+            session.attempts++;
+            long startedAt = System.nanoTime();
+            try {
+                log.debug("Gemini ranking request: model={}", model.name);
+                GeminiRankingResult result = geminiClient.rank(model.name, currentTitle, targetTitle,
+                        candidates, MAX_RESULTS);
+                session.preferred = model;
+                session.latencyMs += result.latencyMs();
+                return new RankingResult(validate(result, candidates), session.attempts - initialAttempts,
+                        session.latencyMs - initialLatency);
+            } catch (GeminiUpstreamException failure) {
+                session.latencyMs += (System.nanoTime() - startedAt) / 1_000_000;
+                if (!(failure.getCause() instanceof RestClientResponseException upstream)
+                        || (upstream.getStatusCode().value() != 429 && upstream.getStatusCode().value() != 503)) {
+                    throw failure;
+                }
+                long now = clock.millis();
+                long until = cooldownUntil(upstream, now);
+                model.coolDown(until);
+                log.debug("Gemini model cooling down: model={}, upstreamStatus={}, cooldownMs={}",
+                        model.name, upstream.getStatusCode().value(), until - now);
+                lastFailure = failure;
+                previous = model;
+            }
+        }
+        if (lastFailure != null) {
+            throw lastFailure;
+        }
+        throw new GeminiUpstreamException("No Gemini ranking model is available", HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    private ModelState selectModel(ModelState preferred, ModelState excluded) {
+        long now = clock.millis();
+        if (preferred != null && preferred != excluded && preferred.tryAcquire(now, requestsPerMinute)) {
+            return preferred;
+        }
+        for (ModelState model : models) {
+            if (model != preferred && model != excluded && model.tryAcquire(now, requestsPerMinute)) {
+                return model;
+            }
+        }
+        return null;
+    }
+
+    private long cooldownUntil(RestClientResponseException upstream, long now) {
+        long fallback = now + (upstream.getStatusCode().value() == 429 ? MINUTE_MS : 30_000);
+        HttpHeaders headers = upstream.getResponseHeaders();
+        String retryAfter = headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER);
+        if (retryAfter == null) {
+            return fallback;
+        }
+        try {
+            return Math.max(fallback, Math.addExact(now, Math.multiplyExact(Long.parseLong(retryAfter), 1_000)));
+        } catch (NumberFormatException | ArithmeticException ignored) {
+            try {
+                return Math.max(fallback, ZonedDateTime.parse(retryAfter, DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant().toEpochMilli());
+            } catch (DateTimeParseException | ArithmeticException invalidHeader) {
+                return fallback;
+            }
+        }
+    }
+
+    private List<String> validate(GeminiRankingResult geminiResult, List<String> candidates) {
         List<String> rankedTitles = new ArrayList<>();
         Set<Integer> seenIndices = new HashSet<>();
         Set<String> seenTitles = new HashSet<>();
@@ -40,7 +148,57 @@ public class GeminiRankingService {
                 break;
             }
         }
-        return new RankingResult(List.copyOf(rankedTitles), 1, geminiResult.latencyMs());
+        return List.copyOf(rankedTitles);
+    }
+
+    static final class Session {
+        private final int maxAttempts;
+        private final BooleanSupplier deadlineExceeded;
+        private ModelState preferred;
+        private int attempts;
+        private long latencyMs;
+
+        Session(int maxAttempts, BooleanSupplier deadlineExceeded) {
+            this.maxAttempts = maxAttempts;
+            this.deadlineExceeded = deadlineExceeded;
+        }
+
+        boolean canAttempt() {
+            return attempts < maxAttempts && !deadlineExceeded.getAsBoolean();
+        }
+
+        int attempts() {
+            return attempts;
+        }
+
+        long latencyMs() {
+            return latencyMs;
+        }
+    }
+
+    private static final class ModelState {
+        private final String name;
+        private final ArrayDeque<Long> requests = new ArrayDeque<>();
+        private long cooldownUntil = Long.MIN_VALUE;
+
+        ModelState(String name) {
+            this.name = name;
+        }
+
+        synchronized boolean tryAcquire(long now, int limit) {
+            while (!requests.isEmpty() && requests.getFirst() <= now - MINUTE_MS) {
+                requests.removeFirst();
+            }
+            if (now < cooldownUntil || requests.size() >= limit) {
+                return false;
+            }
+            requests.addLast(now);
+            return true;
+        }
+
+        synchronized void coolDown(long until) {
+            cooldownUntil = Math.max(cooldownUntil, until);
+        }
     }
 
     public record RankingResult(List<String> titles, int geminiCallCount, long geminiLatencyMs) {

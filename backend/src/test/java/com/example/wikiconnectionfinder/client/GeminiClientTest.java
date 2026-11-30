@@ -41,7 +41,7 @@ class GeminiClientTest {
                         """, MediaType.APPLICATION_JSON));
 
         GeminiRankingResult result = new GeminiClient(restClient, new ObjectMapper(),
-                "test-key", "gemini-test").rank("Source", "Target",
+                "test-key").rank("gemini-test", "Source", "Target",
                         java.util.List.of("A", "B", "C"), 20);
 
         assertThat(result.candidateIndices()).containsExactly(2, 0, 2);
@@ -56,7 +56,7 @@ class GeminiClientTest {
                 """, MediaType.APPLICATION_JSON));
 
         assertThatThrownBy(() -> new GeminiClient(restClient, new ObjectMapper(),
-                "test-key", "gemini-test").rank("Source", "Target", java.util.List.of("A"), 20))
+                "test-key").rank("gemini-test", "Source", "Target", java.util.List.of("A"), 20))
                 .isInstanceOf(GeminiUpstreamException.class)
                 .hasMessage("Gemini returned malformed JSON");
     }
@@ -66,7 +66,7 @@ class GeminiClientTest {
         server.expect(method(HttpMethod.POST)).andRespond(withBadGateway());
 
         assertThatThrownBy(() -> new GeminiClient(restClient, new ObjectMapper(),
-                "secret-key", "gemini-test").rank("Source", "Target", java.util.List.of("A"), 20))
+                "secret-key").rank("gemini-test", "Source", "Target", java.util.List.of("A"), 20))
                 .isInstanceOf(GeminiUpstreamException.class)
                 .hasMessage("Gemini request failed")
                 .hasMessageNotContaining("secret-key");

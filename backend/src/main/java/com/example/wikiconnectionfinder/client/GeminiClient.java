@@ -26,19 +26,16 @@ public class GeminiClient {
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
     private final String apiKey;
-    private final String model;
 
     public GeminiClient(@Qualifier("geminiRestClient") RestClient restClient,
             ObjectMapper objectMapper,
-            @Value("${GEMINI_API_KEY:}") String apiKey,
-            @Value("${gemini.model:gemini-3.5-flash-lite}") String model) {
+            @Value("${GEMINI_API_KEY:}") String apiKey) {
         this.restClient = restClient;
         this.objectMapper = objectMapper;
         this.apiKey = apiKey;
-        this.model = model;
     }
 
-    public GeminiRankingResult rank(String currentTitle, String targetTitle,
+    public GeminiRankingResult rank(String model, String currentTitle, String targetTitle,
             List<String> candidates, int limit) {
         if (apiKey.isBlank()) {
             throw new GeminiUpstreamException("Gemini API is not configured", HttpStatus.SERVICE_UNAVAILABLE);
@@ -73,7 +70,7 @@ public class GeminiClient {
         } catch (GeminiUpstreamException exception) {
             throw exception;
         } catch (RestClientResponseException exception) {
-            log.error("Gemini HTTP request failed with status {}", exception.getStatusCode(), exception);
+            log.warn("Gemini HTTP request failed: model={}, status={}", model, exception.getStatusCode());
             HttpStatus status = exception.getStatusCode().value() == 429
                     || exception.getStatusCode().is5xxServerError()
                     ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.BAD_GATEWAY;

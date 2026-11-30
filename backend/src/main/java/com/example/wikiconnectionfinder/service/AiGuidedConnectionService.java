@@ -79,22 +79,25 @@ public class AiGuidedConnectionService {
         BooleanSupplier deadlineExceeded = () -> nanoTime.getAsLong() - startedAt >= maxDuration.toNanos();
         WikipediaRequestContext context = new WikipediaRequestContext(deadlineExceeded);
         SearchMetrics metrics = new SearchMetrics();
+        var rankingSession = new GeminiRankingService.Session(maxGeminiCalls, deadlineExceeded);
         String outcome = "ERROR";
         try {
-            ConnectionResponse response = search(sourcePageId, targetPageId, context, deadlineExceeded, metrics);
+            ConnectionResponse response = search(sourcePageId, targetPageId, context, deadlineExceeded,
+                    metrics, rankingSession);
             outcome = response.status().name();
             return response;
         } finally {
             long elapsedMs = Math.max(0, nanoTime.getAsLong() - startedAt) / 1_000_000;
             log.debug("AI-guided metrics: outcome={}, elapsedMs={}, wikipediaRequests={}, "
                             + "geminiCalls={}, geminiLatencyMs={}, expandedArticles={}",
-                    outcome, elapsedMs, context.totalRequests(), metrics.geminiCalls,
-                    metrics.geminiLatencyMs, metrics.expandedArticles);
+                    outcome, elapsedMs, context.totalRequests(), rankingSession.attempts(),
+                    rankingSession.latencyMs(), metrics.expandedArticles);
         }
     }
 
     private ConnectionResponse search(long sourcePageId, long targetPageId,
-            WikipediaRequestContext context, BooleanSupplier deadlineExceeded, SearchMetrics metrics) {
+            WikipediaRequestContext context, BooleanSupplier deadlineExceeded, SearchMetrics metrics,
+            GeminiRankingService.Session rankingSession) {
         PageResolutionResult<Long> endpoints = wikipediaClient.resolvePageIds(
                 List.of(sourcePageId, targetPageId), context);
         if (!endpoints.complete()) {
@@ -171,16 +174,12 @@ public class AiGuidedConnectionService {
             }
 
             List<String> ranked = List.of();
-            if (!candidates.isEmpty() && metrics.geminiCalls < maxGeminiCalls
-                    && !deadlineExceeded.getAsBoolean()) {
+            if (!candidates.isEmpty() && rankingSession.canAttempt()) {
                 try {
                     GeminiRankingService.RankingResult ranking = geminiRankingService.rank(
-                            currentArticle.title(), target.title(), candidates);
+                            currentArticle.title(), target.title(), candidates, rankingSession);
                     ranked = ranking.titles();
-                    metrics.geminiCalls += ranking.geminiCallCount();
-                    metrics.geminiLatencyMs += ranking.geminiLatencyMs();
                 } catch (GeminiUpstreamException exception) {
-                    metrics.geminiCalls++;
                     log.warn("Gemini ranking unavailable; continuing with fallback candidates: {}",
                             exception.getMessage());
                 }
@@ -250,8 +249,6 @@ public class AiGuidedConnectionService {
     }
 
     private static final class SearchMetrics {
-        private int geminiCalls;
-        private long geminiLatencyMs;
         private int expandedArticles;
     }
 }

@@ -24,6 +24,7 @@ import org.springframework.http.HttpStatus;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -61,7 +62,7 @@ class AiGuidedConnectionServiceTest {
         assertThat(response.status()).isEqualTo(ConnectionStatus.FOUND);
         assertThat(response.path()).extracting(item -> item.pageId()).containsExactly(1L, 2L);
         assertThat(response.shortestPathGuaranteed()).isFalse();
-        verify(rankingService, never()).rank(any(), any(), anyList());
+        verify(rankingService, never()).rank(any(), any(), anyList(), any());
     }
 
     @Test
@@ -69,7 +70,7 @@ class AiGuidedConnectionServiceTest {
         graph.put("Source", links(1, "Source", List.of("Distractor", "Bridge")));
         graph.put("Bridge", links(3, "Bridge", List.of("Target")));
         graph.put("Distractor", links(4, "Distractor", List.of()));
-        when(rankingService.rank("Source", "Target", List.of("Distractor", "Bridge")))
+        when(rankingService.rank(eq("Source"), eq("Target"), eq(List.of("Distractor", "Bridge")), any()))
                 .thenReturn(new GeminiRankingService.RankingResult(List.of("Bridge"), 1, 5));
 
         var response = service(6, 2, 20).findConnection(1, 2);
@@ -84,7 +85,7 @@ class AiGuidedConnectionServiceTest {
     void geminiFailureFallsBackToRealOutgoingLinks() {
         graph.put("Source", links(1, "Source", List.of("Bridge")));
         graph.put("Bridge", links(3, "Bridge", List.of("Target")));
-        when(rankingService.rank(any(), any(), anyList()))
+        when(rankingService.rank(any(), any(), anyList(), any()))
                 .thenThrow(new GeminiUpstreamException("unavailable", HttpStatus.SERVICE_UNAVAILABLE));
 
         var response = service(6, 10, 20).findConnection(1, 2);
@@ -97,7 +98,7 @@ class AiGuidedConnectionServiceTest {
     @Test
     void respectsDepthLimit() {
         graph.put("Source", links(1, "Source", List.of("Bridge")));
-        when(rankingService.rank(any(), any(), anyList()))
+        when(rankingService.rank(any(), any(), anyList(), any()))
                 .thenReturn(new GeminiRankingService.RankingResult(List.of("Bridge"), 1, 1));
 
         var response = service(1, 10, 20).findConnection(1, 2);
