@@ -8,6 +8,7 @@ import com.example.wikiconnectionfinder.dto.ConnectionStatus;
 import com.example.wikiconnectionfinder.exception.ApiExceptionHandler;
 import com.example.wikiconnectionfinder.exception.WikipediaRateLimitException;
 import com.example.wikiconnectionfinder.service.ConnectionService;
+import com.example.wikiconnectionfinder.service.AiGuidedConnectionService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -27,6 +28,9 @@ class ConnectionControllerTest {
 
     @MockitoBean
     private ConnectionService connectionService;
+
+    @MockitoBean
+    private AiGuidedConnectionService aiGuidedConnectionService;
 
     @Test
     void returnsConnectionResponse() throws Exception {
@@ -52,6 +56,20 @@ class ConnectionControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourcePageId\":0,\"targetPageId\":2}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void routesAiGuidedRequestsToAiService() throws Exception {
+        when(aiGuidedConnectionService.findConnection(1, 2)).thenReturn(new ConnectionResponse(
+                ConnectionStatus.NOT_FOUND, null, List.of(), null, 3, false));
+
+        mockMvc.perform(post("/api/wiki-con-finder/connections")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourcePageId\":1,\"targetPageId\":2,\"aiGuided\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.expandedArticles").value(3))
+                .andExpect(jsonPath("$.shortestPathGuaranteed").value(false));
     }
 
     @Test

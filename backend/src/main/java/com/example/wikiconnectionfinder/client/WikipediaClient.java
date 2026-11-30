@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -37,7 +38,7 @@ public class WikipediaClient {
     private final RestClient restClient;
     private final int maxOutgoingLinks;
 
-    public WikipediaClient(RestClient wikipediaRestClient,
+    public WikipediaClient(@Qualifier("wikipediaRestClient") RestClient wikipediaRestClient,
             @Value("${wikipedia.max-outgoing-links:5000}") int maxOutgoingLinks) {
         if (maxOutgoingLinks < 1) {
             throw new IllegalArgumentException("wikipedia.max-outgoing-links must be positive");

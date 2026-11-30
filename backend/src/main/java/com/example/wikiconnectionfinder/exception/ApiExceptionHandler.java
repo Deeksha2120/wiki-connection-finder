@@ -28,4 +28,9 @@ public class ApiExceptionHandler {
     ProblemDetail wikipediaRateLimit(WikipediaRateLimitException exception) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, exception.getMessage());
     }
+
+    @ExceptionHandler(GeminiUpstreamException.class)
+    ProblemDetail geminiFailure(GeminiUpstreamException exception) {
+        return ProblemDetail.forStatusAndDetail(exception.status(), exception.getMessage());
+    }
 }

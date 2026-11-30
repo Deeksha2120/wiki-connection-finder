@@ -43,7 +43,7 @@ public class ConnectionService {
     public ConnectionService(WikipediaClient wikipediaClient,
             @Value("${connection-search.max-depth:6}") int maxDepth,
             @Value("${connection-search.max-expanded-articles:100}") int maxExpandedArticles,
-            @Value("${connection-search.max-duration:30s}") Duration maxDuration) {
+            @Value("${connection-search.max-duration:60s}") Duration maxDuration) {
         this(wikipediaClient, maxDepth, maxExpandedArticles, maxDuration, System::nanoTime);
     }
 
