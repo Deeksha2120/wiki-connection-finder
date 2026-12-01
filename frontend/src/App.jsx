@@ -67,8 +67,8 @@ export default function App() {
       </header>
       <main className="hero" hidden={Boolean(search)}>
         <div className="intro">
-          <h1>Connect the <em>dots.</em></h1>
-          <p>Two topics. One unexpected connection.</p>
+          <h1>Six degrees<br />of <em>everything.</em></h1>
+          <p>Explore the theory that everything is connected, one Wikipedia link at a time.</p>
         </div>
         <ConnectionForm pairs={examplePairs} submitRef={submitButton} onSearch={startSearch} />
       </main>

@@ -14,13 +14,19 @@ import com.example.wikiconnectionfinder.dto.ConnectionResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionStatus;
 import com.example.wikiconnectionfinder.exception.ApiExceptionHandler;
 import com.example.wikiconnectionfinder.exception.WikipediaRateLimitException;
+import com.example.wikiconnectionfinder.exception.WikipediaUpstreamException;
 import com.example.wikiconnectionfinder.service.ConnectionService;
 import com.example.wikiconnectionfinder.service.AiGuidedConnectionService;
 import com.example.wikiconnectionfinder.service.ConnectionDetailsService;
 import com.example.wikiconnectionfinder.service.ConnectionExplanationService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -39,6 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(controllers = {ConnectionController.class, ApiExceptionHandler.class})
 @Import(ConnectionDetailsService.class)
+@ExtendWith(OutputCaptureExtension.class)
 class ConnectionControllerTest {
     @Autowired
     private MockMvc mockMvc;
@@ -114,7 +121,7 @@ class ConnectionControllerTest {
     @Test
     void returnsServiceUnavailableForWikipediaRateLimit() throws Exception {
         when(connectionService.findConnection(1, 2))
-                .thenThrow(new WikipediaRateLimitException(new RuntimeException("upstream 429")));
+                .thenThrow(new WikipediaRateLimitException());
 
         mockMvc.perform(post("/api/wiki-con-finder/connections")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -167,7 +174,7 @@ class ConnectionControllerTest {
         when(connectionService.findConnection(eq(1L), eq(2L), any())).thenAnswer(invocation -> {
             Consumer<ArticleExplored> progress = invocation.getArgument(2);
             progress.accept(new ArticleExplored("Source", 1));
-            throw new WikipediaRateLimitException(new RuntimeException("upstream 429"));
+            throw new WikipediaRateLimitException();
         });
 
         var stream = mockMvc.perform(post("/api/wiki-con-finder/connections/stream")
@@ -190,5 +197,29 @@ class ConnectionControllerTest {
                         .content("{\"sourcePageId\":0,\"targetPageId\":2}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("sourcePageId must be positive"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void streamErrorsHideUpstreamDetailsAndUnexpectedExceptions(boolean upstream, CapturedOutput output) throws Exception {
+        String sensitive = "https://private.invalid/path Authorization: Bearer synthetic-sse-marker";
+        when(connectionService.findConnection(eq(1L), eq(2L), any())).thenAnswer(invocation -> {
+            Consumer<ArticleExplored> progress = invocation.getArgument(2);
+            progress.accept(new ArticleExplored("Source", 1));
+            throw upstream ? new WikipediaUpstreamException(sensitive) : new IllegalStateException(sensitive);
+        });
+
+        var stream = mockMvc.perform(post("/api/wiki-con-finder/connections/stream")
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourcePageId\":1,\"targetPageId\":2}"))
+                .andExpect(request().asyncStarted()).andReturn();
+        stream.getAsyncResult(5000);
+
+        String body = mockMvc.perform(asyncDispatch(stream)).andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("event:SEARCH_ERROR", upstream ? "Wikipedia request failed"
+                        : "The service could not complete the request. Please try again.")
+                .doesNotContain("private.invalid", "Authorization", "synthetic-sse-marker", "IllegalStateException");
+        assertThat(output.getAll()).doesNotContain("private.invalid", "Authorization: Bearer", "synthetic-sse-marker");
     }
 }

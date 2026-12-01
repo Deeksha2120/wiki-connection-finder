@@ -209,8 +209,8 @@ public class AiGuidedConnectionService {
                     ranked = proseLinks ? ranking.titles().stream().filter(data.evidence()::containsKey).toList()
                             : ranking.titles();
                 } catch (GeminiUpstreamException exception) {
-                    log.warn("Gemini ranking unavailable; continuing with fallback candidates: {}",
-                            exception.getMessage());
+                    log.warn("Gemini ranking unavailable; continuing with fallback candidates: status={}",
+                            exception.status());
                 }
             }
 

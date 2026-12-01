@@ -1,5 +1,6 @@
 package com.example.wikiconnectionfinder.client;
 
+import java.net.http.HttpTimeoutException;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
@@ -8,6 +9,10 @@ import com.example.wikiconnectionfinder.exception.GeminiUpstreamException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -23,6 +28,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withBadGateway;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+@ExtendWith(OutputCaptureExtension.class)
 class GeminiClientTest {
     private MockRestServiceServer server;
     private RestClient restClient;
@@ -54,7 +60,7 @@ class GeminiClientTest {
                         """, MediaType.APPLICATION_JSON));
 
         GeminiRankingResult result = new GeminiClient(restClient, explanationRestClient, new ObjectMapper(),
-                "test-key").rank("gemini-test", "Source", "Target",
+                " test-key \n").rank("gemini-test", "Source", "Target",
                         java.util.List.of("A", "B", "C"), 20);
 
         assertThat(result.candidateIndices()).containsExactly(2, 0, 2);
@@ -121,13 +127,47 @@ class GeminiClientTest {
     }
 
     @Test
-    void handlesUpstreamErrorWithoutExposingKey() {
-        server.expect(method(HttpMethod.POST)).andRespond(withBadGateway());
+    void handlesUpstreamErrorWithoutExposingKey(CapturedOutput output) {
+        server.expect(method(HttpMethod.POST)).andRespond(withBadGateway()
+                .header(HttpHeaders.AUTHORIZATION, "Bearer synthetic-header-marker")
+                .body("synthetic-body-marker https://private.invalid/path?key=synthetic-url-marker"));
 
         assertThatThrownBy(() -> new GeminiClient(restClient, explanationRestClient, new ObjectMapper(),
                 "secret-key").rank("gemini-test", "Source", "Target", java.util.List.of("A"), 20))
                 .isInstanceOf(GeminiUpstreamException.class)
                 .hasMessage("Gemini request failed")
-                .hasMessageNotContaining("secret-key");
+                .hasNoCause();
+        assertThat(output.getAll()).contains("status=502")
+                .doesNotContain("secret-key", "synthetic-header-marker", "synthetic-body-marker",
+                        "private.invalid", "synthetic-url-marker");
+    }
+
+    @Test
+    void rejectsMalformedKeyBeforeCallingGemini(CapturedOutput output) {
+        var client = new GeminiClient(restClient, explanationRestClient, new ObjectMapper(),
+                "synthetic-invalid-key\nsecond-line");
+
+        assertThatThrownBy(() -> client.rank("gemini-test", "Source", "Target", List.of("A"), 20))
+                .isInstanceOf(GeminiUpstreamException.class)
+                .hasMessage("Gemini API is not configured")
+                .hasNoCause();
+        server.verify();
+        assertThat(output.getAll()).doesNotContain("synthetic-invalid-key", "second-line");
+    }
+
+    @Test
+    void logsTimeoutWithoutTheRequestUrlOrExceptionMessage(CapturedOutput output) {
+        explanationServer.expect(method(HttpMethod.POST)).andRespond(request -> {
+            throw new HttpTimeoutException("https://private.invalid/?key=synthetic-transport-marker");
+        });
+        var client = new GeminiClient(restClient, explanationRestClient, new ObjectMapper(), "test-key");
+
+        assertThatThrownBy(() -> client.explain("gemini-test",
+                List.of(new GeminiClient.LinkContext(0, "Source", "Target", "Evidence"))))
+                .isInstanceOf(GeminiUpstreamException.class)
+                .hasMessage("Gemini request timed out")
+                .hasNoCause();
+        assertThat(output.getAll()).contains("timeout=true")
+                .doesNotContain("private.invalid", "synthetic-transport-marker", "HttpTimeoutException");
     }
 }

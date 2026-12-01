@@ -48,7 +48,7 @@ public class WikipediaClient {
     }
 
     public List<ArticleSummary> search(String query, int limit) {
-        log.debug("Searching Wikipedia articles: query='{}', limit={}", query, limit);
+        log.debug("Searching Wikipedia articles: queryLength={}, limit={}", query.length(), limit);
         JsonNode response = getSearchResponse(query, limit);
         JsonNode pages = response.path("query").path("pages");
         if (!pages.isArray()) {
@@ -115,10 +115,10 @@ public class WikipediaClient {
                 }
                 return new ParsedArticle(new CanonicalArticle(pageId, canonicalTitle), parsed.path("text").asText());
             } catch (WikipediaUpstreamException exception) {
-                RestClientResponseException upstream = responseException(exception);
-                if (upstream == null || upstream.getStatusCode() != HttpStatus.TOO_MANY_REQUESTS) throw exception;
-                if (attempt == MAX_RATE_LIMIT_RETRIES) throw new WikipediaRateLimitException(upstream);
-                if (!waitBeforeRetry(upstream, context, attempt + 1)) return null;
+                Long delayMillis = exception.retryDelayMillis();
+                if (delayMillis == null) throw exception;
+                if (attempt == MAX_RATE_LIMIT_RETRIES) throw new WikipediaRateLimitException();
+                if (!waitBeforeRetry(delayMillis, context, attempt + 1)) return null;
             }
         }
         return null;
@@ -451,16 +451,10 @@ public class WikipediaClient {
                     return builder.build();
                 }).retrieve().body(JsonNode.class), context, false);
             } catch (WikipediaUpstreamException exception) {
-                RestClientResponseException responseException = responseException(exception);
-                if (responseException == null || responseException.getStatusCode() != HttpStatus.TOO_MANY_REQUESTS
-                        || attempt == MAX_RATE_LIMIT_RETRIES) {
-                    if (responseException != null
-                            && responseException.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS) {
-                        throw new WikipediaRateLimitException(responseException);
-                    }
-                    throw exception;
-                }
-                if (!waitBeforeRetry(responseException, context, attempt + 1)) {
+                Long delayMillis = exception.retryDelayMillis();
+                if (delayMillis == null) throw exception;
+                if (attempt == MAX_RATE_LIMIT_RETRIES) throw new WikipediaRateLimitException();
+                if (!waitBeforeRetry(delayMillis, context, attempt + 1)) {
                     return null;
                 }
             }
@@ -491,16 +485,10 @@ public class WikipediaClient {
                         .queryParam("prop", "info")
                         .build()).retrieve().body(JsonNode.class), context, true);
             } catch (WikipediaUpstreamException exception) {
-                RestClientResponseException responseException = responseException(exception);
-                if (responseException == null || responseException.getStatusCode() != HttpStatus.TOO_MANY_REQUESTS
-                        || attempt == MAX_RATE_LIMIT_RETRIES) {
-                    if (responseException != null
-                            && responseException.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS) {
-                        throw new WikipediaRateLimitException(responseException);
-                    }
-                    throw exception;
-                }
-                if (!waitBeforeRetry(responseException, context, attempt + 1)) {
+                Long delayMillis = exception.retryDelayMillis();
+                if (delayMillis == null) throw exception;
+                if (attempt == MAX_RATE_LIMIT_RETRIES) throw new WikipediaRateLimitException();
+                if (!waitBeforeRetry(delayMillis, context, attempt + 1)) {
                     return null;
                 }
             }
@@ -508,17 +496,11 @@ public class WikipediaClient {
         throw new IllegalStateException("Unreachable retry state");
     }
 
-    private RestClientResponseException responseException(WikipediaUpstreamException exception) {
-        return exception.getCause() instanceof RestClientResponseException responseException
-                ? responseException : null;
-    }
-
-    private boolean waitBeforeRetry(RestClientResponseException exception,
+    private boolean waitBeforeRetry(long delayMillis,
             WikipediaRequestContext context, int retryNumber) {
         if (context.deadlineExceeded()) {
             return false;
         }
-        long delayMillis = retryDelayMillis(exception);
         log.debug("Retrying Wikipedia request after HTTP 429: retry={}, delayMs={}",
                 retryNumber, delayMillis);
         long startedAt = System.nanoTime();
@@ -526,7 +508,7 @@ public class WikipediaClient {
             Thread.sleep(delayMillis);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw new WikipediaUpstreamException("Wikipedia request failed", interrupted, false);
+            throw new WikipediaUpstreamException("Wikipedia request failed");
         } finally {
             context.recordRetryWait(System.nanoTime() - startedAt);
         }
@@ -581,7 +563,6 @@ public class WikipediaClient {
                 context.recordRequest(titleResolution);
             }
             JsonNode response = supplier.get();
-            log.trace("Wikipedia response: {}", response);
             if (response == null || response.isNull()) {
                 throw new WikipediaUpstreamException("Wikipedia returned an empty response");
             }
@@ -589,26 +570,26 @@ public class WikipediaClient {
                 if (allowMissingTitle && "missingtitle".equals(response.path("error").path("code").asText())) {
                     return response;
                 }
-                log.error("Wikipedia API error: code={}, info={}",
-                        response.path("error").path("code").asText("unknown"),
-                        response.path("error").path("info").asText("unavailable"));
+                log.warn("Wikipedia returned an API error");
                 throw new WikipediaUpstreamException("Wikipedia API returned an error");
             }
             return response;
         } catch (WikipediaUpstreamException exception) {
             throw exception;
         } catch (RestClientResponseException exception) {
-            if (context != null && exception.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS) {
+            boolean rateLimited = exception.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS;
+            if (context != null && rateLimited) {
                 context.recordRateLimitResponse();
                 log.debug("Wikipedia returned HTTP 429: count={}", context.rateLimitResponses());
             }
-            log.error("Wikipedia HTTP request failed with status {}", exception.getStatusCode(), exception);
-            throw new WikipediaUpstreamException("Wikipedia request failed", exception, false);
+            log.warn("Wikipedia HTTP request failed: status={}", exception.getStatusCode().value());
+            throw new WikipediaUpstreamException("Wikipedia request failed", false,
+                    rateLimited ? retryDelayMillis(exception) : null);
         } catch (RestClientException exception) {
             boolean timeout = hasCause(exception, HttpTimeoutException.class);
-            log.error("Wikipedia request failed without an HTTP response (timeout={})", timeout, exception);
+            log.warn("Wikipedia request failed without an HTTP response: timeout={}", timeout);
             throw new WikipediaUpstreamException(
-                    timeout ? "Wikipedia request timed out" : "Wikipedia request failed", exception, timeout);
+                    timeout ? "Wikipedia request timed out" : "Wikipedia request failed", timeout, null);
         } finally {
             if (context != null) {
                 context.recordRequestTime(System.nanoTime() - startedAt);

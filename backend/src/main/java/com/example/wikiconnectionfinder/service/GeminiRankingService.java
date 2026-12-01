@@ -21,10 +21,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClientResponseException;
 
 @Service
 public class GeminiRankingService {
@@ -127,8 +125,7 @@ public class GeminiRankingService {
                 remaining = remaining.stream().filter(context -> !explanations.containsKey(context.edgeIndex())).toList();
             } catch (GeminiUpstreamException failure) {
                 applyCooldown(model, failure);
-                log.debug("Gemini explanations unavailable: model={}, status={}, detail={}",
-                        model.name, failure.status(), failure.getMessage());
+                log.debug("Gemini explanations unavailable: model={}, status={}", model.name, failure.status());
             }
         }
         log.debug("Gemini explanation batch: attempts={}, edges={}, missing={}", attempts, contexts.size(), remaining.size());
@@ -136,11 +133,10 @@ public class GeminiRankingService {
     }
 
     private boolean applyCooldown(ModelState model, GeminiUpstreamException failure) {
-        if (!(failure.getCause() instanceof RestClientResponseException upstream)) return false;
-        int status = upstream.getStatusCode().value();
+        int status = failure.upstreamStatus();
         if (status != 429 && status != 503) return false;
         long now = clock.millis();
-        long until = cooldownUntil(upstream, now);
+        long until = cooldownUntil(failure, now);
         model.coolDown(until);
         log.debug("Gemini model cooling down: model={}, upstreamStatus={}, cooldownMs={}",
                 model.name, status, until - now);
@@ -160,10 +156,9 @@ public class GeminiRankingService {
         return null;
     }
 
-    private long cooldownUntil(RestClientResponseException upstream, long now) {
-        long fallback = now + (upstream.getStatusCode().value() == 429 ? MINUTE_MS : 30_000);
-        HttpHeaders headers = upstream.getResponseHeaders();
-        String retryAfter = headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER);
+    private long cooldownUntil(GeminiUpstreamException failure, long now) {
+        long fallback = now + (failure.upstreamStatus() == 429 ? MINUTE_MS : 30_000);
+        String retryAfter = failure.retryAfter();
         if (retryAfter == null) {
             return fallback;
         }

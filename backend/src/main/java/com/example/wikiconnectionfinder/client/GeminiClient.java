@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -40,14 +41,14 @@ public class GeminiClient {
         this.restClient = restClient;
         this.explanationRestClient = explanationRestClient;
         this.objectMapper = objectMapper;
-        this.apiKey = apiKey;
+        String normalizedKey = apiKey.strip();
+        this.apiKey = normalizedKey.matches("[A-Za-z0-9._-]+") ? normalizedKey : "";
     }
 
     public GeminiRankingResult rank(String model, String currentTitle, String targetTitle,
             List<String> candidates, int limit) {
         long startedAt = System.nanoTime();
         String prompt = prompt(currentTitle, targetTitle, candidates, limit);
-        log.trace("Gemini ranking prompt:\n{}", prompt);
         Map<String, Object> schema = Map.of(
                 "type", "object",
                 "properties", Map.of("candidateIndices", Map.of(
@@ -148,17 +149,23 @@ public class GeminiClient {
         } catch (GeminiUpstreamException exception) {
             throw exception;
         } catch (RestClientResponseException exception) {
-            log.warn("Gemini HTTP request failed: model={}, status={}", model, exception.getStatusCode());
-            HttpStatus status = exception.getStatusCode().value() == 429
+            int upstreamStatus = exception.getStatusCode().value();
+            log.warn("Gemini HTTP request failed: status={}", upstreamStatus);
+            HttpStatus status = upstreamStatus == 429
                     || exception.getStatusCode().is5xxServerError()
                     ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.BAD_GATEWAY;
-            throw new GeminiUpstreamException("Gemini request failed", status, exception);
+            HttpHeaders headers = exception.getResponseHeaders();
+            String retryAfter = headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER);
+            throw new GeminiUpstreamException("Gemini request failed", status, upstreamStatus, retryAfter);
         } catch (RestClientException exception) {
             boolean timeout = hasCause(exception, HttpTimeoutException.class);
-            log.error("Gemini request failed without an HTTP response (timeout={})", timeout, exception);
+            log.warn("Gemini request failed without an HTTP response: timeout={}", timeout);
             throw new GeminiUpstreamException(
                     timeout ? "Gemini request timed out" : "Gemini request failed",
-                    timeout ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY, exception);
+                    timeout ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY);
+        } catch (IllegalArgumentException exception) {
+            log.warn("Gemini request could not be constructed");
+            throw new GeminiUpstreamException("Gemini request failed", HttpStatus.SERVICE_UNAVAILABLE);
         }
     }
 
@@ -176,7 +183,7 @@ public class GeminiClient {
             if (json == null || !json.isObject()) throw invalidResponse();
             return json;
         } catch (JsonProcessingException exception) {
-            throw new GeminiUpstreamException("Gemini returned malformed JSON", HttpStatus.BAD_GATEWAY, exception);
+            throw new GeminiUpstreamException("Gemini returned malformed JSON", HttpStatus.BAD_GATEWAY);
         }
     }
 

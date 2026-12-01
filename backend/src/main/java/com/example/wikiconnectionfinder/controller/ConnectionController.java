@@ -11,8 +11,8 @@ import com.example.wikiconnectionfinder.dto.ConnectionRequest;
 import com.example.wikiconnectionfinder.dto.ConnectionResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionExplanationRequest;
 import com.example.wikiconnectionfinder.dto.ConnectionExplanationsResponse;
-import com.example.wikiconnectionfinder.exception.ArticleNotFoundException;
-import com.example.wikiconnectionfinder.exception.WikipediaUpstreamException;
+import com.example.wikiconnectionfinder.exception.ApiExceptionHandler;
+import com.example.wikiconnectionfinder.exception.InvalidRequestException;
 import com.example.wikiconnectionfinder.service.AiGuidedConnectionService;
 import com.example.wikiconnectionfinder.service.ConnectionDetailsService;
 import com.example.wikiconnectionfinder.service.ConnectionExplanationService;
@@ -85,15 +85,14 @@ public class ConnectionController {
         } catch (CancellationException exception) {
             return;
         } catch (RuntimeException exception) {
-            String detail = "Connection search failed. Please try again.";
-            if (exception instanceof ArticleNotFoundException || exception instanceof WikipediaUpstreamException) {
-                detail = exception.getMessage();
-            } else {
-                log.error("Streaming connection search failed", exception);
-            }
+            String detail = ApiExceptionHandler.safeProblem(exception).getDetail();
             try {
                 send(emitter, disconnected, "SEARCH_ERROR", Map.of("detail", detail));
             } catch (CancellationException cancelled) {
+                return;
+            } catch (RuntimeException sendFailure) {
+                log.error("Could not send search error event: type={}", sendFailure.getClass().getSimpleName());
+                emitter.completeWithError(new IllegalStateException("Could not send search error event"));
                 return;
             }
         }
@@ -113,10 +112,10 @@ public class ConnectionController {
 
     private void validate(ConnectionRequest request) {
         if (request.sourcePageId() == null || request.sourcePageId() < 1) {
-            throw new IllegalArgumentException("sourcePageId must be positive");
+            throw new InvalidRequestException("sourcePageId must be positive");
         }
         if (request.targetPageId() == null || request.targetPageId() < 1) {
-            throw new IllegalArgumentException("targetPageId must be positive");
+            throw new InvalidRequestException("targetPageId must be positive");
         }
     }
 

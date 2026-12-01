@@ -245,7 +245,7 @@ class ConnectionServiceTest {
     @Test
     void logsRequestMetricsOnceWhenSearchThrows() {
         when(client.resolvePageIds(anyList(), any(WikipediaRequestContext.class)))
-                .thenThrow(new WikipediaRateLimitException(new RuntimeException("rate limited")));
+                .thenThrow(new WikipediaRateLimitException());
         Logger logger = (Logger) LoggerFactory.getLogger(ConnectionService.class);
         Level previousLevel = logger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();

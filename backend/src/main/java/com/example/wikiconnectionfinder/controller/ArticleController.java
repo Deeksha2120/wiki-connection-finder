@@ -1,5 +1,7 @@
 package com.example.wikiconnectionfinder.controller;
 
+import com.example.wikiconnectionfinder.exception.InvalidRequestException;
+
 import java.util.List;
 import java.util.Map;
 
@@ -29,10 +31,10 @@ public class ArticleController {
     public ArticleSearchResponse search(@RequestParam String q,
             @RequestParam(defaultValue = "5") int limit) {
         if (q == null || q.isBlank()) {
-            throw new IllegalArgumentException("q must not be blank");
+            throw new InvalidRequestException("q must not be blank");
         }
         if (limit < 1 || limit > 20) {
-            throw new IllegalArgumentException("limit must be between 1 and 20");
+            throw new InvalidRequestException("limit must be between 1 and 20");
         }
         return articleService.search(q.trim(), limit);
     }
@@ -43,7 +45,7 @@ public class ArticleController {
         if (titles == null || titles.isEmpty() || titles.size() > 20
                 || titles.stream().anyMatch(title -> title == null || title.isBlank() || title.length() > 255
                         || title.indexOf('|') >= 0 || title.indexOf('\u001f') >= 0)) {
-            throw new IllegalArgumentException("titles must contain 1 to 20 valid Wikipedia article titles");
+            throw new InvalidRequestException("titles must contain 1 to 20 valid Wikipedia article titles");
         }
         return articleService.resolveTitles(titles.stream().map(String::strip).distinct().toList());
     }
@@ -51,7 +53,7 @@ public class ArticleController {
     @GetMapping("/{pageId}/links")
     public ArticleLinksResponse links(@PathVariable long pageId) {
         if (pageId < 1) {
-            throw new IllegalArgumentException("pageId must be positive");
+            throw new InvalidRequestException("pageId must be positive");
         }
         return articleService.getOutgoingLinks(pageId);
     }

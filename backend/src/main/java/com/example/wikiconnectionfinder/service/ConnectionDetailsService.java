@@ -28,7 +28,7 @@ public class ConnectionDetailsService {
         try {
             descriptions = wikipediaClient.getArticleDescriptions(ids);
         } catch (WikipediaUpstreamException exception) {
-            log.warn("Wikipedia path descriptions unavailable: {}", exception.getMessage());
+            log.warn("Wikipedia path descriptions unavailable");
             return response;
         }
         List<ConnectionPathArticle> path = response.path().stream()

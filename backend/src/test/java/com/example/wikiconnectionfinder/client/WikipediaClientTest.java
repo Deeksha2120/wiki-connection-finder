@@ -7,6 +7,11 @@ import com.example.wikiconnectionfinder.exception.WikipediaUpstreamException;
 import com.example.wikiconnectionfinder.exception.WikipediaRateLimitException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -22,6 +27,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 
+@ExtendWith(OutputCaptureExtension.class)
 class WikipediaClientTest {
     private MockRestServiceServer server;
     private RestClient restClient;
@@ -31,6 +37,24 @@ class WikipediaClientTest {
         RestClient.Builder builder = RestClient.builder().baseUrl("https://en.wikipedia.org/w/api.php");
         server = MockRestServiceServer.bindTo(builder).build();
         restClient = builder.build();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void neverLogsWikipediaErrorPayloads(boolean httpError, CapturedOutput output) {
+        String body = "{\"error\":{\"code\":\"synthetic-code-marker\","
+                + "\"info\":\"https://private.invalid/?key=synthetic-payload-marker\"}}";
+        server.expect(method(HttpMethod.GET)).andRespond(httpError
+                ? withBadGateway().body(body)
+                : withSuccess(body, MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> new WikipediaClient(restClient, 5000).search("synthetic-query-marker", 5))
+                .isInstanceOf(WikipediaUpstreamException.class)
+                .hasNoCause();
+        assertThat(output.getAll()).contains(httpError
+                        ? "Wikipedia HTTP request failed: status=502" : "Wikipedia returned an API error")
+                .doesNotContain("private.invalid", "synthetic-code-marker", "synthetic-payload-marker",
+                        "synthetic-query-marker");
     }
 
     @Test

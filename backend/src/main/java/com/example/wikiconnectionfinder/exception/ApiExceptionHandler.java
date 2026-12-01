@@ -1,36 +1,68 @@
 package com.example.wikiconnectionfinder.exception;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 @RestControllerAdvice
-public class ApiExceptionHandler {
+public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    ProblemDetail invalidRequest(IllegalArgumentException exception) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, exception.getMessage());
+    @ExceptionHandler(Exception.class)
+    ProblemDetail apiFailure(Exception exception) {
+        return safeProblem(exception);
     }
 
-    @ExceptionHandler(ArticleNotFoundException.class)
-    ProblemDetail articleNotFound(ArticleNotFoundException exception) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, exception.getMessage());
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(Exception exception, Object body, HttpHeaders headers,
+            HttpStatusCode status, WebRequest request) {
+        if (request instanceof ServletWebRequest servletRequest
+                && servletRequest.getResponse() != null && servletRequest.getResponse().isCommitted()) {
+            return null;
+        }
+        if (status.is5xxServerError()) {
+            log.error("Request failed: type={}", exception.getClass().getSimpleName());
+        }
+        return createResponseEntity(ProblemDetail.forStatusAndDetail(status, genericDetail(status)),
+                headers, status, request);
     }
 
-    @ExceptionHandler(WikipediaUpstreamException.class)
-    ProblemDetail wikipediaFailure(WikipediaUpstreamException exception) {
-        HttpStatus status = exception.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY;
-        return ProblemDetail.forStatusAndDetail(status, exception.getMessage());
+    public static ProblemDetail safeProblem(Exception exception) {
+        return switch (exception) {
+            case InvalidRequestException invalid ->
+                    ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, invalid.getMessage());
+            case IllegalArgumentException ignored ->
+                    ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Check the request and try again.");
+            case ArticleNotFoundException ignored ->
+                    ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, "The Wikipedia article was not found.");
+            case WikipediaRateLimitException ignored -> ProblemDetail.forStatusAndDetail(
+                    HttpStatus.SERVICE_UNAVAILABLE, "Wikipedia is rate limiting requests; please try again later");
+            case WikipediaUpstreamException upstream -> upstream.isTimeout()
+                    ? ProblemDetail.forStatusAndDetail(HttpStatus.GATEWAY_TIMEOUT, "Wikipedia request timed out")
+                    : ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, "Wikipedia request failed");
+            case GeminiUpstreamException upstream -> ProblemDetail.forStatusAndDetail(upstream.status(),
+                    upstream.status() == HttpStatus.GATEWAY_TIMEOUT
+                            ? "Gemini request timed out. Please try again."
+                            : "Gemini is temporarily unavailable. Please try again.");
+            default -> {
+                log.error("Request failed: type={}", exception.getClass().getSimpleName());
+                yield ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
+                        genericDetail(HttpStatus.INTERNAL_SERVER_ERROR));
+            }
+        };
     }
 
-    @ExceptionHandler(WikipediaRateLimitException.class)
-    ProblemDetail wikipediaRateLimit(WikipediaRateLimitException exception) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, exception.getMessage());
-    }
-
-    @ExceptionHandler(GeminiUpstreamException.class)
-    ProblemDetail geminiFailure(GeminiUpstreamException exception) {
-        return ProblemDetail.forStatusAndDetail(exception.status(), exception.getMessage());
+    private static String genericDetail(HttpStatusCode status) {
+        return status.is4xxClientError() ? "Check the request and try again."
+                : "The service could not complete the request. Please try again.";
     }
 }

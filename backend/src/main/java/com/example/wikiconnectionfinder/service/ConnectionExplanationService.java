@@ -11,6 +11,7 @@ import com.example.wikiconnectionfinder.client.WikipediaClient;
 import com.example.wikiconnectionfinder.dto.ConnectionExplanationsResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionExplanationsResponse.Edge;
 import com.example.wikiconnectionfinder.exception.ArticleNotFoundException;
+import com.example.wikiconnectionfinder.exception.InvalidRequestException;
 import com.example.wikiconnectionfinder.exception.WikipediaUpstreamException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,7 +42,7 @@ public class ConnectionExplanationService {
     public ConnectionExplanationsResponse explain(List<Long> pageIds) {
         if (pageIds == null || pageIds.isEmpty() || pageIds.size() > maxPathArticles
                 || pageIds.stream().anyMatch(id -> id == null || id < 1)) {
-            throw new IllegalArgumentException("pageIds must contain between 1 and " + maxPathArticles
+            throw new InvalidRequestException("pageIds must contain between 1 and " + maxPathArticles
                     + " positive page IDs in path order");
         }
         if (pageIds.size() == 1) return new ConnectionExplanationsResponse(List.of());
@@ -99,7 +100,7 @@ public class ConnectionExplanationService {
         try {
             return ProseLinks.extract(wikipediaClient.getArticleHtml(from.pageId())).get(to.title());
         } catch (WikipediaUpstreamException exception) {
-            log.warn("Wikipedia link context unavailable for pageId={}: {}", from.pageId(), exception.getMessage());
+            log.warn("Wikipedia link context unavailable for pageId={}", from.pageId());
             return null;
         }
     }

@@ -1,5 +1,7 @@
 package com.example.wikiconnectionfinder.controller;
 
+import com.example.wikiconnectionfinder.exception.InvalidRequestException;
+
 import com.example.wikiconnectionfinder.dto.RankingRequest;
 import com.example.wikiconnectionfinder.dto.RankingResponse;
 import com.example.wikiconnectionfinder.service.RankingService;
@@ -20,10 +22,10 @@ public class RankingController {
     @PostMapping
     public RankingResponse rank(@RequestBody RankingRequest request) {
         if (request.sourcePageId() == null || request.sourcePageId() < 1) {
-            throw new IllegalArgumentException("sourcePageId must be positive");
+            throw new InvalidRequestException("sourcePageId must be positive");
         }
         if (request.targetPageId() == null || request.targetPageId() < 1) {
-            throw new IllegalArgumentException("targetPageId must be positive");
+            throw new InvalidRequestException("targetPageId must be positive");
         }
         return rankingService.rank(request.sourcePageId(), request.targetPageId());
     }

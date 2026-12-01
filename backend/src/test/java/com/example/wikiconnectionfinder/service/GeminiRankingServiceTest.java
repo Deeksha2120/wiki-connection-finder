@@ -11,9 +11,7 @@ import com.example.wikiconnectionfinder.exception.GeminiUpstreamException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.web.client.RestClientResponseException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -153,10 +151,7 @@ class GeminiRankingServiceTest {
     }
 
     private GeminiUpstreamException upstream(HttpStatus status) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.set(HttpHeaders.RETRY_AFTER, "120");
         return new GeminiUpstreamException("Gemini request failed", HttpStatus.SERVICE_UNAVAILABLE,
-                new RestClientResponseException("Upstream failure", status.value(), status.getReasonPhrase(),
-                        headers, null, null));
+                status.value(), "120");
     }
 }
