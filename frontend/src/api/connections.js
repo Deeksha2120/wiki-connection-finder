@@ -1,5 +1,7 @@
+import { apiUrl } from './apiUrl.js';
+
 async function postConnection(path, body, signal, accept = 'application/json') {
-  const response = await fetch(`/api/wiki-con-finder/connections${path}`, {
+  const response = await fetch(apiUrl(`/connections${path}`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: accept },
     body: JSON.stringify(body),

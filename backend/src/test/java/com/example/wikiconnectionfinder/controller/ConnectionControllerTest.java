@@ -28,6 +28,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -37,8 +38,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -46,11 +49,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @WebMvcTest(controllers = {ConnectionController.class, ApiExceptionHandler.class}, properties = {
         "spring.task.execution.pool.core-size=2",
         "spring.task.execution.pool.max-size=2",
-        "spring.task.execution.pool.queue-capacity=0"
+        "spring.task.execution.pool.queue-capacity=0",
+        "app.cors.allowed-origins=https://wikilink-test.vercel.app, https://preview-test.vercel.app/"
 })
 @Import(ConnectionDetailsService.class)
 @ExtendWith(OutputCaptureExtension.class)
 class ConnectionControllerTest {
+    private static final String FRONTEND_ORIGIN = "https://wikilink-test.vercel.app";
+    private static final String STREAM_PATH = "/api/wiki-con-finder/connections/stream";
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -65,6 +72,27 @@ class ConnectionControllerTest {
 
     @MockitoBean
     private ConnectionExplanationService explanationService;
+
+    @Test
+    void acceptsCorsPreflightForConfiguredFrontend() throws Exception {
+        mockMvc.perform(options(STREAM_PATH)
+                        .header(HttpHeaders.ORIGIN, "https://preview-test.vercel.app")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "content-type, accept"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "https://preview-test.vercel.app"))
+                .andExpect(header().exists(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS))
+                .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    }
+
+    @Test
+    void rejectsCorsPreflightForUnlistedFrontend() throws Exception {
+        mockMvc.perform(options(STREAM_PATH)
+                        .header(HttpHeaders.ORIGIN, "https://other.vercel.app")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+    }
 
     @Test
     void returnsServiceUnavailableWhenStreamingWorkersAreBusy() throws Exception {
@@ -182,10 +210,13 @@ class ConnectionControllerTest {
         });
 
         var stream = mockMvc.perform(post("/api/wiki-con-finder/connections/stream")
+                        .header(HttpHeaders.ORIGIN, FRONTEND_ORIGIN)
                         .accept(MediaType.TEXT_EVENT_STREAM)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sourcePageId\":1,\"targetPageId\":2,\"aiGuided\":true}"))
-                .andExpect(request().asyncStarted()).andReturn();
+                .andExpect(request().asyncStarted())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, FRONTEND_ORIGIN))
+                .andReturn();
 
         try {
             assertThat(progressSent.await(5, TimeUnit.SECONDS)).isTrue();
