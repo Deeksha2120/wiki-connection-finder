@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { analytics } from '../analytics.js';
 import { explainConnection, findConnection } from '../api/connections.js';
 import { searchArticles } from '../api/searchArticles.js';
 import { getExampleArticle, preloadExampleArticles } from '../api/exampleArticles.js';
 
 const RECENT_ARTICLE_COUNT = 4;
+
+function cancelRequest(request) {
+  request?.controller.abort();
+  request?.finishAnalytics('cancelled');
+}
 
 async function resolveArticle(field, signal) {
   if (field.article) return field.article;
@@ -24,18 +30,19 @@ export function useConnectionSearch() {
   const [search, setSearch] = useState(null);
   const activeRequest = useRef(null);
 
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  useEffect(() => () => activeRequest.current?.controller.abort(), []);
 
   const cancel = useCallback(() => {
-    activeRequest.current?.abort();
+    cancelRequest(activeRequest.current);
     activeRequest.current = null;
     setSearch(null);
   }, []);
 
-  async function start(source, destination) {
-    activeRequest.current?.abort();
+  async function start(source, destination, searchType) {
+    cancelRequest(activeRequest.current);
     const controller = new AbortController();
-    activeRequest.current = controller;
+    const finishAnalytics = analytics.beginSearch(searchType);
+    activeRequest.current = { controller, finishAnalytics };
     const { signal } = controller;
     const endpoints = { source: source.text, destination: destination.text };
     setSearch({
@@ -55,12 +62,14 @@ export function useConnectionSearch() {
       });
     } catch (error) {
       if (!signal.aborted) {
+        finishAnalytics('failed');
         controller.abort();
         setSearch({ ...endpoints, stage: 'result', error: error.message });
       }
       return;
     }
     if (signal.aborted) return;
+    finishAnalytics('completed', result);
 
     const hasEdges = result.status === 'FOUND' && result.path.length > 1;
     const screen = { ...endpoints, stage: 'result', result };

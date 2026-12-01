@@ -1,0 +1,41 @@
+.analytics-settings {
+  margin-inline-start: auto;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: .875rem;
+}
+.analytics-settings:hover { color: var(--ink); }
+.analytics-banner {
+  position: fixed;
+  z-index: 10;
+  inset-inline: 16px;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  width: min(calc(100% - 32px), 680px);
+  margin-inline: auto;
+  padding: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  border: 1px solid var(--form-border);
+  border-radius: 14px;
+  background: var(--form-surface);
+  box-shadow: 0 12px 32px var(--form-shadow);
+}
+.analytics-banner[hidden] { display: none; }
+.analytics-banner > div:first-child { flex: 1 1 260px; }
+.analytics-banner p { margin: 0; font-size: .875rem; }
+.analytics-banner .analytics-status { margin-top: 4px; color: var(--muted); }
+.analytics-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.analytics-actions button {
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid var(--option-border);
+  border-radius: 8px;
+  background: var(--pair-surface);
+  color: var(--ink);
+}
+.analytics-actions button:hover { background: var(--option-hover); }

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { preloadExampleArticles } from './api/exampleArticles.js';
+import { AnalyticsConsent } from './components/AnalyticsConsent.jsx';
 import { ConnectionForm } from './components/ConnectionForm.jsx';
 import { ConnectionScreen } from './components/ConnectionScreen.jsx';
 import { Icon } from './components/Icon.jsx';
@@ -49,12 +50,12 @@ export default function App() {
     if (window.history.state?.[SEARCH_ENTRY]) window.history.back();
   }
 
-  function startSearch(source, destination) {
+  function startSearch(source, destination, searchType) {
     if (!searchIsOpen.current) {
       window.history.pushState({ ...window.history.state, [SEARCH_ENTRY]: true }, '');
       searchIsOpen.current = true;
     }
-    void start(source, destination);
+    void start(source, destination, searchType);
   }
 
   return (
@@ -64,6 +65,7 @@ export default function App() {
           <span className="brand-mark"><Icon name="link" /></span>
           WikiLink<span className="brand-dot">.</span>
         </div>
+        <AnalyticsConsent />
       </header>
       <main className="hero" hidden={Boolean(search)}>
         <div className="intro">

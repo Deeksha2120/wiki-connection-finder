@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { analytics } from '../analytics.js';
 
 const wideHeights = [64, 25, 59, 24, 72, 32, 62];
 
@@ -16,7 +17,8 @@ function coordinateStyles(prefix, [x, y]) {
 function WikipediaLink({ article }) {
   return (
     <a className="wiki-link" href={`https://en.wikipedia.org/?curid=${article.pageId}`} target="_blank"
-      rel="noopener noreferrer" aria-label={`Read ${article.title} on Wikipedia (opens in a new tab)`}>
+      rel="noopener noreferrer" aria-label={`Read ${article.title} on Wikipedia (opens in a new tab)`}
+      onClick={() => analytics.articleClicked('wikipedia_link')}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M13 5h6v6m0-6-8 8m8 0v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" />
@@ -102,7 +104,10 @@ export function RouteExplorer({ path, explanations = [], explanationStatus }) {
             return (
               <li key={article.pageId} style={{ ...coordinateStyles('wide', wide), ...coordinateStyles('narrow', narrow) }}>
                 <button type="button" className={role ? 'route-node route-endpoint' : 'route-node'}
-                  aria-pressed={index === selected} onClick={() => setSelected(index)}>
+                  aria-pressed={index === selected} onClick={() => {
+                    analytics.articleClicked('graph_node');
+                    setSelected(index);
+                  }}>
                   <span className="route-name">{article.title}</span>
                   {role && <span className="route-role">{role}</span>}
                 </button>
