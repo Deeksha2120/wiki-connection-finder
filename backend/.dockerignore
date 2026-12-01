@@ -1,0 +1,13 @@
+# Only send the inputs needed to build the backend JAR.
+**
+!pom.xml
+!mvnw
+!.mvn/
+!.mvn/wrapper/
+!.mvn/wrapper/maven-wrapper.properties
+!src/
+!src/main/
+!src/main/java/
+!src/main/java/**/*.java
+!src/main/resources/
+!src/main/resources/application.properties

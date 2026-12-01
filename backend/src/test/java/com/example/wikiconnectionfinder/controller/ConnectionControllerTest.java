@@ -43,7 +43,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(controllers = {ConnectionController.class, ApiExceptionHandler.class})
+@WebMvcTest(controllers = {ConnectionController.class, ApiExceptionHandler.class}, properties = {
+        "spring.task.execution.pool.core-size=2",
+        "spring.task.execution.pool.max-size=2",
+        "spring.task.execution.pool.queue-capacity=0"
+})
 @Import(ConnectionDetailsService.class)
 @ExtendWith(OutputCaptureExtension.class)
 class ConnectionControllerTest {
@@ -61,6 +65,37 @@ class ConnectionControllerTest {
 
     @MockitoBean
     private ConnectionExplanationService explanationService;
+
+    @Test
+    void returnsServiceUnavailableWhenStreamingWorkersAreBusy() throws Exception {
+        CountDownLatch activeSearches = new CountDownLatch(2);
+        CountDownLatch finishSearches = new CountDownLatch(1);
+        when(connectionService.findConnection(eq(1L), eq(2L), any())).thenAnswer(invocation -> {
+            activeSearches.countDown();
+            assertThat(finishSearches.await(5, TimeUnit.SECONDS)).isTrue();
+            return new ConnectionResponse(ConnectionStatus.NOT_FOUND, null, List.of(), null, 0, true);
+        });
+
+        var searchRequest = post("/api/wiki-con-finder/connections/stream")
+                .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_PROBLEM_JSON)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"sourcePageId\":1,\"targetPageId\":2}");
+        try {
+            var first = mockMvc.perform(searchRequest).andExpect(request().asyncStarted()).andReturn();
+            var second = mockMvc.perform(searchRequest).andExpect(request().asyncStarted()).andReturn();
+            assertThat(activeSearches.await(5, TimeUnit.SECONDS)).isTrue();
+
+            mockMvc.perform(searchRequest)
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(request().asyncNotStarted())
+                    .andExpect(jsonPath("$.detail").value("The service is busy. Please try again shortly."));
+            finishSearches.countDown();
+            first.getAsyncResult(5000);
+            second.getAsyncResult(5000);
+        } finally {
+            finishSearches.countDown();
+        }
+    }
 
     @Test
     void returnsConnectionResponse() throws Exception {

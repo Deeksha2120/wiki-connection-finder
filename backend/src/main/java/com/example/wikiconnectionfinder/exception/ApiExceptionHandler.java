@@ -2,6 +2,7 @@ package com.example.wikiconnectionfinder.exception;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -53,6 +54,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                     upstream.status() == HttpStatus.GATEWAY_TIMEOUT
                             ? "Gemini request timed out. Please try again."
                             : "Gemini is temporarily unavailable. Please try again.");
+            case TaskRejectedException ignored -> ProblemDetail.forStatusAndDetail(
+                    HttpStatus.SERVICE_UNAVAILABLE, "The service is busy. Please try again shortly.");
             default -> {
                 log.error("Request failed: type={}", exception.getClass().getSimpleName());
                 yield ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
