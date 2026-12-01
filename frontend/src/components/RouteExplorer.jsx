@@ -58,11 +58,20 @@ function RouteInspector({ path, explanations, explanationStatus, selected, edges
           const to = path[edge + 1];
           const neighbor = previous ? from : to;
           const explanation = explanations.find(item => item.fromPageId === from.pageId && item.toPageId === to.pageId);
+          const evidence = explanation?.evidence;
+          const summary = explanation?.explanation;
           return (
             <article className="inspector-edge" key={edge}>
               <span>{previous ? 'Previous topic' : 'Next topic'}</span>
               <h3>{neighbor.title}</h3>
-              <p>{explanation?.explanation || fallback}</p>
+              {summary && summary !== evidence && <p>{summary}</p>}
+              {!summary && !evidence && <p>{fallback}</p>}
+              {evidence && (
+                <details className="inspector-evidence">
+                  <summary>Read Wikipedia excerpt</summary>
+                  <p>{evidence}</p>
+                </details>
+              )}
             </article>
           );
         })}

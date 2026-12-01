@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 import com.example.wikiconnectionfinder.client.ArticleLinksData;
@@ -18,6 +19,7 @@ import com.example.wikiconnectionfinder.client.TitleBatchLinksResult;
 import com.example.wikiconnectionfinder.client.WikipediaClient;
 import com.example.wikiconnectionfinder.client.WikipediaRequestContext;
 import com.example.wikiconnectionfinder.dto.ConnectionPathArticle;
+import com.example.wikiconnectionfinder.dto.ArticleExplored;
 import com.example.wikiconnectionfinder.dto.ConnectionLimitReason;
 import com.example.wikiconnectionfinder.dto.ConnectionResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionStatus;
@@ -60,13 +62,18 @@ public class ConnectionService {
     }
 
     public ConnectionResponse findConnection(long sourcePageId, long targetPageId) {
+        return findConnection(sourcePageId, targetPageId, progress -> {});
+    }
+
+    public ConnectionResponse findConnection(long sourcePageId, long targetPageId, Consumer<ArticleExplored> onExplored) {
         long startedAt = nanoTime.getAsLong();
         long durationNanos = maxDuration.toNanos();
         BooleanSupplier deadlineExceeded = () -> nanoTime.getAsLong() - startedAt >= durationNanos;
         WikipediaRequestContext requestContext = new WikipediaRequestContext(deadlineExceeded);
         String outcome = "ERROR";
         try {
-            ConnectionResponse response = findConnection(sourcePageId, targetPageId, requestContext, deadlineExceeded);
+            ConnectionResponse response = search(sourcePageId, targetPageId, requestContext, deadlineExceeded,
+                    onExplored);
             outcome = response.status().name();
             return response;
         } finally {
@@ -78,8 +85,8 @@ public class ConnectionService {
         }
     }
 
-    private ConnectionResponse findConnection(long sourcePageId, long targetPageId,
-            WikipediaRequestContext requestContext, BooleanSupplier deadlineExceeded) {
+    private ConnectionResponse search(long sourcePageId, long targetPageId,
+            WikipediaRequestContext requestContext, BooleanSupplier deadlineExceeded, Consumer<ArticleExplored> onExplored) {
         PageResolutionResult<Long> endpoints = wikipediaClient.resolvePageIds(
                 List.of(sourcePageId, targetPageId), requestContext);
         if (!endpoints.complete()) {
@@ -165,6 +172,7 @@ public class ConnectionService {
                     continue;
                 }
                 expanded++;
+                onExplored.accept(new ArticleExplored(current.title(), expanded));
                 for (String title : data.linkedTitles()) {
                     if (title.equals(target.title())) {
                         parents.putIfAbsent(target.pageId(), current.pageId());

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { ExplorationRadar } from './ExplorationRadar.jsx';
 import { RouteExplorer } from './RouteExplorer.jsx';
 import '../styles/connection.css';
 
@@ -9,20 +10,9 @@ const limitMessages = {
   INCOMPLETE_DATA: 'Wikipedia returned incomplete link data for this search.',
 };
 
-function Scanner() {
-  return (
-    <div className="radar" aria-hidden="true">
-      <div className="radar-sweep" />
-      <div className="radar-crosshair" />
-      <span className="radar-return" />
-      <span className="radar-return" />
-      <span className="radar-return" />
-      <span className="radar-return" />
-    </div>
-  );
-}
-
-export function ConnectionScreen({ stage, source, destination, result, error, explanations, explanationStatus, onBack }) {
+export function ConnectionScreen({
+  stage, source, destination, result, error, explanations, explanationStatus, onBack, explored, startedAt, radarCapacity,
+}) {
   const heading = useRef(null);
   const loading = stage === 'loading';
   const found = result?.status === 'FOUND';
@@ -58,7 +48,7 @@ export function ConnectionScreen({ stage, source, destination, result, error, ex
       </div>
       {loading ? (
         <div className="loading-map">
-          <Scanner />
+          <ExplorationRadar explored={explored} startedAt={startedAt} capacity={radarCapacity} />
           <dl className="map-labels">
             <div><dt>Start</dt><dd>{source}</dd></div>
             <div><dt>Destination</dt><dd>{destination}</dd></div>

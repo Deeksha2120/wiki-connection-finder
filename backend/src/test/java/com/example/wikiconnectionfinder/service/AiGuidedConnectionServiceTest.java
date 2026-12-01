@@ -1,6 +1,7 @@
 package com.example.wikiconnectionfinder.service;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,7 @@ import com.example.wikiconnectionfinder.client.ParsedArticle;
 import com.example.wikiconnectionfinder.client.TitleBatchLinksResult;
 import com.example.wikiconnectionfinder.client.WikipediaClient;
 import com.example.wikiconnectionfinder.client.WikipediaRequestContext;
+import com.example.wikiconnectionfinder.dto.ArticleExplored;
 import com.example.wikiconnectionfinder.dto.ConnectionLimitReason;
 import com.example.wikiconnectionfinder.dto.ConnectionStatus;
 import com.example.wikiconnectionfinder.exception.GeminiUpstreamException;
@@ -29,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -41,6 +44,7 @@ class AiGuidedConnectionServiceTest {
 
     private final Map<String, ArticleLinksData> graph = new LinkedHashMap<>();
     private final ConnectionEvidenceStore evidenceStore = new ConnectionEvidenceStore();
+    private final ProseLinkCache proseLinkCache = new ProseLinkCache(256, Duration.ofMinutes(30));
 
     @BeforeEach
     void setUp() {
@@ -86,6 +90,35 @@ class AiGuidedConnectionServiceTest {
     }
 
     @Test
+    void followsTopFiveRoutesBeforeWideningToLowerRankedCandidates() {
+        List<String> ranked = addSixRankedCandidates();
+        graph.put(ranked.get(4), links(7, ranked.get(4), List.of("Bridge")));
+        graph.put("Bridge", links(9, "Bridge", List.of("Target")));
+        when(rankingService.rank(eq(ranked.get(4)), eq("Target"), eq(List.of("Bridge")), any()))
+                .thenReturn(new GeminiRankingService.RankingResult(List.of("Bridge"), 1, 5));
+
+        var response = service(6, 7, 20).findConnection(1, 2);
+
+        assertThat(response.status()).isEqualTo(ConnectionStatus.FOUND);
+        assertThat(response.path()).extracting(item -> item.title())
+                .containsExactly("Source", ranked.get(4), "Bridge", "Target");
+        verify(wikipediaClient, never()).getOutgoingLinksByTitles(eq(List.of(ranked.get(5))), any());
+    }
+
+    @Test
+    void widensToRemainingRankedCandidatesBeforeUnrankedLinks() {
+        List<String> ranked = addSixRankedCandidates();
+        graph.put(ranked.get(5), links(8, ranked.get(5), List.of("Target")));
+
+        var response = service(6, 7, 20).findConnection(1, 2);
+
+        assertThat(response.status()).isEqualTo(ConnectionStatus.FOUND);
+        assertThat(response.path()).extracting(item -> item.title())
+                .containsExactly("Source", ranked.get(5), "Target");
+        verify(wikipediaClient, never()).getOutgoingLinksByTitles(eq(List.of("Unranked")), any());
+    }
+
+    @Test
     void geminiFailureFallsBackToRealOutgoingLinks() {
         graph.put("Source", links(1, "Source", List.of("Bridge")));
         graph.put("Bridge", links(3, "Bridge", List.of("Target")));
@@ -126,15 +159,22 @@ class AiGuidedConnectionServiceTest {
         when(wikipediaClient.getArticleHtmlByTitle(eq("Bridge alias"), any())).thenReturn(new ParsedArticle(
                 article(3, "Bridge"), "<p>The Bridge relies on <a href='./Target'>Target</a> in its design.</p>"));
 
-        var response = service(6, 10, 5, true).findConnection(1, 2);
+        List<ArticleExplored> explored = new ArrayList<>();
+        var response = service(6, 10, 5, true).findConnection(1, 2, explored::add);
+        evidenceStore.put(List.of(1L, 3L, 2L), List.of());
+        var warmResponse = service(6, 10, 5, true).findConnection(1, 2);
 
         assertThat(response.status()).isEqualTo(ConnectionStatus.FOUND);
+        assertThat(warmResponse).isEqualTo(response);
         assertThat(response.path()).extracting(item -> item.pageId()).containsExactly(1L, 3L, 2L);
+        assertThat(explored).containsExactly(new ArticleExplored("Source", 1), new ArticleExplored("Bridge", 2));
         assertThat(evidenceStore.get(List.of(1L, 3L, 2L))).containsExactly(
                 new LinkContext(0, "Source", "Bridge", "Source describes Bridge in its introduction."),
                 new LinkContext(1, "Bridge", "Target", "The Bridge relies on Target in its design."));
         verify(wikipediaClient, never()).getOutgoingLinksByTitles(anyList(), any(WikipediaRequestContext.class));
         verify(wikipediaClient, never()).getArticleHtmlByTitle(eq("Target"), any());
+        verify(wikipediaClient).getArticleHtmlByTitle(eq("Source"), any());
+        verify(wikipediaClient).getArticleHtmlByTitle(eq("Bridge alias"), any());
     }
 
     @Test
@@ -162,6 +202,18 @@ class AiGuidedConnectionServiceTest {
     }
 
     @Test
+    void fetchesAgainAfterMissingHtml() {
+        when(wikipediaClient.getArticleHtmlByTitle(eq("Source"), any())).thenReturn(null,
+                new ParsedArticle(article(1, "Source"),
+                        "<p>Source was influenced by <a href='/wiki/Target'>Target</a> from the start.</p>"));
+        var service = service(6, 10, 5, true);
+
+        assertThat(service.findConnection(1, 2).limitReason()).isEqualTo(ConnectionLimitReason.INCOMPLETE_DATA);
+        assertThat(service.findConnection(1, 2).status()).isEqualTo(ConnectionStatus.FOUND);
+        verify(wikipediaClient, times(2)).getArticleHtmlByTitle(eq("Source"), any());
+    }
+
+    @Test
     void fiveMinuteBudgetAllowsExpansionAfterThreeMinutesAndStopsAtDeadline() {
         AtomicLong clock = new AtomicLong();
         when(wikipediaClient.getArticleHtmlByTitle(eq("Source"), any())).thenAnswer(invocation -> {
@@ -173,7 +225,7 @@ class AiGuidedConnectionServiceTest {
             clock.set(Duration.ofMinutes(5).toNanos());
             return new ParsedArticle(article(3, "Bridge"), "<p>Bridge has no outgoing links.</p>");
         });
-        var service = new AiGuidedConnectionService(wikipediaClient, rankingService, evidenceStore,
+        var service = new AiGuidedConnectionService(wikipediaClient, rankingService, evidenceStore, proseLinkCache,
                 6, 100, Duration.ofMinutes(5), 0, true, clock::get);
 
         var result = service.findConnection(1, 2);
@@ -188,8 +240,20 @@ class AiGuidedConnectionServiceTest {
         return service(depth, expanded, geminiCalls, false);
     }
 
+    private List<String> addSixRankedCandidates() {
+        List<String> ranked = List.of("First", "Second", "Third", "Fourth", "Fifth", "Sixth");
+        graph.put("Source", links(1, "Source", List.of(
+                "Unranked", "First", "Second", "Third", "Fourth", "Fifth", "Sixth")));
+        for (int i = 0; i < ranked.size(); i++) {
+            graph.put(ranked.get(i), links(i + 3, ranked.get(i), List.of()));
+        }
+        when(rankingService.rank(eq("Source"), eq("Target"), eq(graph.get("Source").linkedTitles()), any()))
+                .thenReturn(new GeminiRankingService.RankingResult(ranked, 1, 5));
+        return ranked;
+    }
+
     private AiGuidedConnectionService service(int depth, int expanded, int geminiCalls, boolean proseLinks) {
-        return new AiGuidedConnectionService(wikipediaClient, rankingService, evidenceStore, depth, expanded,
+        return new AiGuidedConnectionService(wikipediaClient, rankingService, evidenceStore, proseLinkCache, depth, expanded,
                 Duration.ofSeconds(30), geminiCalls, proseLinks, System::nanoTime);
     }
 

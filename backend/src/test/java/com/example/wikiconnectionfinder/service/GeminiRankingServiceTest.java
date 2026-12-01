@@ -2,6 +2,7 @@ package com.example.wikiconnectionfinder.service;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.example.wikiconnectionfinder.client.GeminiClient;
@@ -30,7 +31,7 @@ class GeminiRankingServiceTest {
         when(client.rank("primary", "Source", "Target", List.of("A", "B", "C"), 20))
                 .thenReturn(new GeminiRankingResult(List.of(2, 0, 2, 99, -1, 1), 25));
 
-        var result = new GeminiRankingService(client, "primary,backup", 15)
+        var result = service(client, 15)
                 .rank("Source", "Target", List.of("A", "B", "C"));
 
         assertThat(result.titles()).containsExactly("C", "A", "B");
@@ -42,7 +43,7 @@ class GeminiRankingServiceTest {
     void emptyCandidatesSkipGemini() {
         GeminiClient client = mock(GeminiClient.class);
 
-        var result = new GeminiRankingService(client, "primary,backup", 15).rank("Source", "Target", List.of());
+        var result = service(client, 15).rank("Source", "Target", List.of());
 
         assertThat(result.titles()).isEmpty();
         assertThat(result.geminiCallCount()).isZero();
@@ -59,7 +60,7 @@ class GeminiRankingServiceTest {
                 .thenThrow(upstream(status)).thenReturn(new GeminiRankingResult(List.of(0), 20));
         when(client.rank("backup", "Source", "Target", List.of("A"), 20))
                 .thenReturn(new GeminiRankingResult(List.of(0), 30));
-        var service = new GeminiRankingService(client, "primary,backup", 15, clock);
+        var service = new GeminiRankingService(client, "primary,backup", "hydrogen,flash", 15, 5, clock);
         var session = new GeminiRankingService.Session(4, () -> false);
 
         assertThat(service.rank("Source", "Target", List.of("A"), session).geminiCallCount()).isEqualTo(2);
@@ -83,7 +84,7 @@ class GeminiRankingServiceTest {
     @Test
     void reservesRequestsAcrossSearchesBeforeSendingThem() {
         GeminiClient client = mock(GeminiClient.class);
-        var service = new GeminiRankingService(client, "primary,backup", 1);
+        var service = service(client, 1);
         when(client.rank(anyString(), eq("Source"), eq("Target"), eq(List.of("A")), eq(20)))
                 .thenReturn(new GeminiRankingResult(List.of(0), 10));
 
@@ -97,7 +98,7 @@ class GeminiRankingServiceTest {
 
     private void assertBackupSkipped(AtomicBoolean expired, int budget) {
         GeminiClient client = mock(GeminiClient.class);
-        var service = new GeminiRankingService(client, "primary,backup", 15);
+        var service = service(client, 15);
         when(client.rank("primary", "Source", "Target", List.of("A"), 20)).thenAnswer(invocation -> {
             expired.set(true);
             throw upstream(HttpStatus.SERVICE_UNAVAILABLE);
@@ -108,6 +109,47 @@ class GeminiRankingServiceTest {
                 .isInstanceOf(GeminiUpstreamException.class);
         assertThat(session.attempts()).isEqualTo(1);
         verify(client, never()).rank(eq("backup"), anyString(), anyString(), anyList(), anyInt());
+    }
+
+    @Test
+    void usesExplanationModelsWhenRankingIsAtItsLimitAndSkipsModelInCooldown() {
+        GeminiClient client = mock(GeminiClient.class);
+        var service = service(client, 1);
+        when(client.rank(anyString(), eq("Source"), eq("Target"), eq(List.of("A")), eq(20)))
+                .thenReturn(new GeminiRankingResult(List.of(0), 10));
+        var contexts = List.of(new GeminiClient.LinkContext(0, "Source", "Target", "Evidence"));
+        when(client.explain("hydrogen", contexts)).thenThrow(upstream(HttpStatus.TOO_MANY_REQUESTS));
+        when(client.explain("flash", contexts)).thenReturn(Map.of(0, "A concise explanation."));
+
+        service.rank("Source", "Target", List.of("A"));
+        service.rank("Source", "Target", List.of("A"));
+        assertThat(service.explain(contexts)).containsEntry(0, "A concise explanation.");
+        assertThat(service.explain(contexts)).containsEntry(0, "A concise explanation.");
+        verify(client).explain("hydrogen", contexts);
+        verify(client, org.mockito.Mockito.times(2)).explain("flash", contexts);
+    }
+
+    private GeminiRankingService service(GeminiClient client, int rankingLimit) {
+        return new GeminiRankingService(client, "primary,backup", "hydrogen,flash", rankingLimit, 5);
+    }
+
+    @Test
+    void usesSharedFallbackAfterPrimaryTimeoutWhenRankingModelStillHasQuota() {
+        GeminiClient client = mock(GeminiClient.class);
+        var service = new GeminiRankingService(client, "lite", "flash,lite", 15, 5);
+        var candidates = List.of("A");
+        when(client.rank("lite", "Source", "Target", candidates, 20))
+                .thenReturn(new GeminiRankingResult(List.of(0), 10));
+        for (int i = 0; i < 5; i++) {
+            service.rank("Source", "Target", candidates);
+        }
+        var contexts = List.of(new GeminiClient.LinkContext(0, "Source", "Target", "Evidence"));
+        when(client.explain("flash", contexts))
+                .thenThrow(new GeminiUpstreamException("Gemini request timed out", HttpStatus.GATEWAY_TIMEOUT));
+        when(client.explain("lite", contexts)).thenReturn(Map.of(0, "A concise explanation."));
+
+        assertThat(service.explain(contexts)).containsEntry(0, "A concise explanation.");
+        verify(client).explain("lite", contexts);
     }
 
     private GeminiUpstreamException upstream(HttpStatus status) {

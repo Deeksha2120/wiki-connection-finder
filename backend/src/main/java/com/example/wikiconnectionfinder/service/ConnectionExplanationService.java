@@ -3,6 +3,7 @@ package com.example.wikiconnectionfinder.service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import com.example.wikiconnectionfinder.client.CanonicalArticle;
 import com.example.wikiconnectionfinder.client.GeminiClient.LinkContext;
@@ -20,6 +21,8 @@ import org.springframework.stereotype.Service;
 public class ConnectionExplanationService {
     private static final Logger log = LoggerFactory.getLogger(ConnectionExplanationService.class);
     private static final String UNAVAILABLE = "No explanatory context was found for this hop.";
+    private static final int MAX_EVIDENCE_WORDS = 100;
+    private static final Pattern WORD = Pattern.compile("(?U)\\S+");
 
     private final WikipediaClient wikipediaClient;
     private final GeminiRankingService gemini;
@@ -70,17 +73,26 @@ public class ConnectionExplanationService {
         Map<Integer, String> explanations = contexts.isEmpty() ? Map.of() : gemini.explain(contexts);
         String[] excerpts = new String[pageIds.size() - 1];
         for (LinkContext context : contexts) {
-            excerpts[context.edgeIndex()] = context.excerpt();
+            excerpts[context.edgeIndex()] = shortenEvidence(context.excerpt());
         }
         List<Edge> edges = new ArrayList<>();
         for (int index = 0; index < excerpts.length; index++) {
             long from = pageIds.get(index);
             long to = pageIds.get(index + 1);
             String evidence = excerpts[index];
-            String text = evidence == null ? UNAVAILABLE : explanations.getOrDefault(index, evidence);
+            String text = evidence == null ? UNAVAILABLE : explanations.get(index);
             edges.add(new Edge(from, to, text, evidence, "https://en.wikipedia.org/?curid=" + from));
         }
         return new ConnectionExplanationsResponse(List.copyOf(edges));
+    }
+
+    private String shortenEvidence(String excerpt) {
+        var words = WORD.matcher(excerpt);
+        for (int count = 0; count < MAX_EVIDENCE_WORDS; count++) {
+            if (!words.find()) return excerpt;
+        }
+        int end = words.end();
+        return words.find() ? excerpt.substring(0, end) + "…" : excerpt;
     }
 
     private String findExcerpt(CanonicalArticle from, CanonicalArticle to) {

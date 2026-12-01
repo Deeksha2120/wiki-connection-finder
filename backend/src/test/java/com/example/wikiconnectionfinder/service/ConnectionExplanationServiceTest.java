@@ -29,7 +29,7 @@ class ConnectionExplanationServiceTest {
     private final GeminiClient gemini = mock(GeminiClient.class);
     private final ConnectionEvidenceStore evidenceStore = new ConnectionEvidenceStore();
     private final ConnectionExplanationService service = new ConnectionExplanationService(wiki,
-            new GeminiRankingService(gemini, "primary,backup", 15), evidenceStore, 6);
+            new GeminiRankingService(gemini, "ranking", "primary,backup,third", 15, 5), evidenceStore, 6);
 
     @Test
     void reusesEvidenceFromProseSearchWithoutFetchingWikipediaAgain() {
@@ -43,7 +43,20 @@ class ConnectionExplanationServiceTest {
     }
 
     @Test
-    void explainsAllContextualHopsInOneRequestAndSkipsDestinationHtml() {
+    void limitsDisplayedEvidenceToOneHundredWords() {
+        String firstHundred = "word ".repeat(100).stripTrailing();
+        var context = new LinkContext(0, "Alpha", "Beta", firstHundred + " omitted");
+        evidenceStore.put(List.of(1L, 2L), List.of(context));
+        when(gemini.explain("primary", List.of(context))).thenReturn(Map.of(0, "Alpha used Beta."));
+
+        Edge edge = service.explain(List.of(1L, 2L)).explanations().getFirst();
+
+        assertThat(edge.evidence()).isEqualTo(firstHundred + "…");
+        verify(gemini).explain("primary", List.of(context));
+    }
+
+    @Test
+    void sendsUnexplainedHopsToFallbackAndSkipsDestinationHtml() {
         resolve(1L, 2L, 3L);
         when(wiki.getArticleHtml(1)).thenReturn("<p>Alpha used <a href='/wiki/Beta'>Beta</a> in its original design.</p>");
         when(wiki.getArticleHtml(2)).thenReturn("<p>Beta came from <a href='./Gamma#Origins'>Gamma</a> in an early version.</p>");
@@ -51,11 +64,13 @@ class ConnectionExplanationServiceTest {
                 new LinkContext(0, "Alpha", "Beta", "Alpha used Beta in its original design."),
                 new LinkContext(1, "Beta", "Gamma", "Beta came from Gamma in an early version."));
         when(gemini.explain("primary", contexts)).thenReturn(Map.of(1, "Beta originated from Gamma."));
+        when(gemini.explain("backup", List.of(contexts.getFirst()))).thenReturn(Map.of(0, "Alpha relied on Beta."));
 
         assertThat(service.explain(List.of(1L, 2L, 3L)).explanations()).containsExactly(
-                new Edge(1, 2, contexts.getFirst().excerpt(), contexts.getFirst().excerpt(), "https://en.wikipedia.org/?curid=1"),
+                new Edge(1, 2, "Alpha relied on Beta.", contexts.getFirst().excerpt(), "https://en.wikipedia.org/?curid=1"),
                 new Edge(2, 3, "Beta originated from Gamma.", contexts.getLast().excerpt(), "https://en.wikipedia.org/?curid=2"));
         verify(gemini).explain("primary", contexts);
+        verify(gemini).explain("backup", List.of(contexts.getFirst()));
         verify(wiki, never()).getArticleHtml(3);
     }
 
@@ -75,15 +90,17 @@ class ConnectionExplanationServiceTest {
     }
 
     @Test
-    void returnsWikipediaEvidenceWhenGeminiFailsWithoutRetrying() {
+    void keepsEvidenceSeparateAfterTwoFailedModelAttempts() {
         resolve(1L, 2L);
         when(wiki.getArticleHtml(1)).thenReturn("<p>Alpha used <a href='/wiki/Beta'>Beta</a> in its original design.</p>");
-        when(gemini.explain(eq("primary"), any())).thenThrow(
+        when(gemini.explain(any(), any())).thenThrow(
                 new GeminiUpstreamException("Unavailable", HttpStatus.SERVICE_UNAVAILABLE));
 
         Edge edge = service.explain(List.of(1L, 2L)).explanations().getFirst();
-        assertThat(edge.explanation()).isEqualTo(edge.evidence()).contains("original design");
-        verify(gemini, never()).explain(eq("backup"), any());
+        assertThat(edge.explanation()).isNull();
+        assertThat(edge.evidence()).contains("original design");
+        verify(gemini).explain(eq("backup"), any());
+        verify(gemini, never()).explain(eq("third"), any());
     }
 
     @Test

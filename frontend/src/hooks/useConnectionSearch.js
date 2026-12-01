@@ -3,6 +3,8 @@ import { explainConnection, findConnection } from '../api/connections.js';
 import { searchArticles } from '../api/searchArticles.js';
 import { getExampleArticle, preloadExampleArticles } from '../api/exampleArticles.js';
 
+const RECENT_ARTICLE_COUNT = 4;
+
 async function resolveArticle(field, signal) {
   if (field.article) return field.article;
 
@@ -36,13 +38,21 @@ export function useConnectionSearch() {
     activeRequest.current = controller;
     const { signal } = controller;
     const endpoints = { source: source.text, destination: destination.text };
-    setSearch({ ...endpoints, stage: 'loading' });
+    setSearch({
+      ...endpoints, stage: 'loading', explored: [], startedAt: performance.now(), radarCapacity: RECENT_ARTICLE_COUNT,
+    });
 
     let result;
     try {
       const [from, to] = await Promise.all([resolveArticle(source, signal), resolveArticle(destination, signal)]);
       if (signal.aborted) return;
-      result = await findConnection(from.pageId, to.pageId, signal);
+      result = await findConnection(from.pageId, to.pageId, signal, article => {
+        if (signal.aborted) return;
+        setSearch(current => current?.stage === 'loading' ? ({
+          ...current,
+          explored: [...current.explored, article].slice(-RECENT_ARTICLE_COUNT),
+        }) : current);
+      });
     } catch (error) {
       if (!signal.aborted) {
         controller.abort();

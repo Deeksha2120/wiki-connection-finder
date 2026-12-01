@@ -101,6 +101,25 @@ class WikipediaClientTest {
         assertThat(new WikipediaClient(restClient, 100).getArticleHtmlByTitle("Alias & more", context))
                 .isEqualTo(new ParsedArticle(new CanonicalArticle(42, "Canonical"), "<p>Example</p>"));
         assertThat(context.totalRequests()).isEqualTo(1);
+        assertThat(context.htmlRequests()).isEqualTo(1);
+        assertThat(context.retries()).isZero();
+        server.verify();
+    }
+
+    @Test
+    void countsFailedHtmlAttemptAndItsRetry() {
+        server.expect(once(), queryParam("action", "parse"))
+                .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", "0"));
+        server.expect(once(), queryParam("action", "parse")).andRespond(withBadGateway());
+        var context = new WikipediaRequestContext(() -> false);
+
+        assertThatThrownBy(() -> new WikipediaClient(restClient, 100).getArticleHtmlByTitle("Example", context))
+                .isInstanceOf(WikipediaUpstreamException.class);
+
+        assertThat(context.totalRequests()).isEqualTo(2);
+        assertThat(context.htmlRequests()).isEqualTo(2);
+        assertThat(context.retries()).isEqualTo(1);
+        assertThat(context.rateLimitResponses()).isEqualTo(1);
         server.verify();
     }
 

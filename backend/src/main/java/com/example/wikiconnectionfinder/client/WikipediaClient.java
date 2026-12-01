@@ -102,15 +102,9 @@ public class WikipediaClient {
 
     public ParsedArticle getArticleHtmlByTitle(String title, WikipediaRequestContext context) {
         for (int attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES && !context.deadlineExceeded(); attempt++) {
+            if (attempt > 0) context.recordRetry();
             try {
-                JsonNode response = execute(() -> restClient.get().uri(uri -> uri
-                        .queryParam("action", "parse")
-                        .queryParam("format", "json")
-                        .queryParam("formatversion", "2")
-                        .queryParam("page", "{title}")
-                        .queryParam("redirects", "1")
-                        .queryParam("prop", "text")
-                        .build(Map.of("title", title))).retrieve().body(JsonNode.class), context, false, true);
+                JsonNode response = fetchArticleHtmlByTitle(title, context);
                 if (response.has("error")) return null;
 
                 JsonNode parsed = response.path("parse");
@@ -128,6 +122,22 @@ public class WikipediaClient {
             }
         }
         return null;
+    }
+
+    private JsonNode fetchArticleHtmlByTitle(String title, WikipediaRequestContext context) {
+        long startedAt = System.nanoTime();
+        try {
+            return execute(() -> restClient.get().uri(uri -> uri
+                    .queryParam("action", "parse")
+                    .queryParam("format", "json")
+                    .queryParam("formatversion", "2")
+                    .queryParam("page", "{title}")
+                    .queryParam("redirects", "1")
+                    .queryParam("prop", "text")
+                    .build(Map.of("title", title))).retrieve().body(JsonNode.class), context, false, true);
+        } finally {
+            context.recordHtmlFetch(System.nanoTime() - startedAt);
+        }
     }
 
     private String shortDescription(JsonNode page) {
@@ -420,6 +430,7 @@ public class WikipediaClient {
     private JsonNode getLinksPageByTitles(List<String> titles, String plcontinue,
             String genericContinue, WikipediaRequestContext context) {
         for (int attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+            if (attempt > 0) context.recordRetry();
             try {
                 return execute(() -> restClient.get().uri(uri -> {
                     var builder = uri
@@ -469,6 +480,7 @@ public class WikipediaClient {
 
     private JsonNode getPageInfoByTitles(List<String> titles, WikipediaRequestContext context) {
         for (int attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+            if (attempt > 0) context.recordRetry();
             try {
                 return execute(() -> restClient.get().uri(uri -> uri
                         .queryParam("action", "query")
@@ -509,11 +521,14 @@ public class WikipediaClient {
         long delayMillis = retryDelayMillis(exception);
         log.debug("Retrying Wikipedia request after HTTP 429: retry={}, delayMs={}",
                 retryNumber, delayMillis);
+        long startedAt = System.nanoTime();
         try {
             Thread.sleep(delayMillis);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new WikipediaUpstreamException("Wikipedia request failed", interrupted, false);
+        } finally {
+            context.recordRetryWait(System.nanoTime() - startedAt);
         }
         return !context.deadlineExceeded();
     }
@@ -560,6 +575,7 @@ public class WikipediaClient {
 
     private JsonNode execute(ResponseSupplier supplier, WikipediaRequestContext context, boolean titleResolution,
             boolean allowMissingTitle) {
+        long startedAt = System.nanoTime();
         try {
             if (context != null) {
                 context.recordRequest(titleResolution);
@@ -593,6 +609,10 @@ public class WikipediaClient {
             log.error("Wikipedia request failed without an HTTP response (timeout={})", timeout, exception);
             throw new WikipediaUpstreamException(
                     timeout ? "Wikipedia request timed out" : "Wikipedia request failed", exception, timeout);
+        } finally {
+            if (context != null) {
+                context.recordRequestTime(System.nanoTime() - startedAt);
+            }
         }
     }
 

@@ -7,6 +7,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -33,24 +34,37 @@ public class GeminiRankingService {
 
     private final GeminiClient geminiClient;
     private final List<ModelState> models;
+    private final List<ModelState> explanationModels;
     private final int requestsPerMinute;
+    private final int explanationRequestsPerMinute;
     private final Clock clock;
 
     @Autowired
     public GeminiRankingService(GeminiClient geminiClient, @Value("${gemini.models}") String models,
-            @Value("${gemini.requests-per-minute-per-model:15}") int requestsPerMinute) {
-        this(geminiClient, models, requestsPerMinute, Clock.systemUTC());
+            @Value("${gemini.explanation-models}") String explanationModels,
+            @Value("${gemini.requests-per-minute-per-model:15}") int requestsPerMinute,
+            @Value("${gemini.explanation-requests-per-minute-per-model:5}") int explanationRequestsPerMinute) {
+        this(geminiClient, models, explanationModels, requestsPerMinute, explanationRequestsPerMinute, Clock.systemUTC());
     }
 
-    GeminiRankingService(GeminiClient geminiClient, String models, int requestsPerMinute, Clock clock) {
+    GeminiRankingService(GeminiClient geminiClient, String models, String explanationModels,
+            int requestsPerMinute, int explanationRequestsPerMinute, Clock clock) {
         this.geminiClient = geminiClient;
-        this.models = Arrays.stream(models.split(",")).map(String::trim).filter(model -> !model.isEmpty())
-                .distinct().map(ModelState::new).toList();
-        if (this.models.isEmpty() || requestsPerMinute < 1) {
+        Map<String, ModelState> modelStates = new HashMap<>();
+        this.models = modelList(models, modelStates);
+        this.explanationModels = modelList(explanationModels, modelStates);
+        if (this.models.isEmpty() || this.explanationModels.isEmpty()
+                || requestsPerMinute < 1 || explanationRequestsPerMinute < 1) {
             throw new IllegalArgumentException("Gemini model list and request limit must be configured");
         }
         this.requestsPerMinute = requestsPerMinute;
+        this.explanationRequestsPerMinute = explanationRequestsPerMinute;
         this.clock = clock;
+    }
+
+    private static List<ModelState> modelList(String names, Map<String, ModelState> modelStates) {
+        return Arrays.stream(names.split(",")).map(String::trim).filter(name -> !name.isEmpty()).distinct()
+                .map(name -> modelStates.computeIfAbsent(name, ModelState::new)).toList();
     }
 
     public RankingResult rank(String currentTitle, String targetTitle, List<String> candidates) {
@@ -96,16 +110,29 @@ public class GeminiRankingService {
     }
 
     Map<Integer, String> explain(List<GeminiClient.LinkContext> contexts) {
-        if (contexts.isEmpty()) return Map.of();
-        ModelState model = selectModel(null, null);
-        if (model == null) return Map.of();
-        try {
-            return geminiClient.explain(model.name, contexts);
-        } catch (GeminiUpstreamException failure) {
-            applyCooldown(model, failure);
-            log.debug("Gemini explanations unavailable: {}", failure.getMessage());
-            return Map.of();
+        Map<Integer, String> explanations = new HashMap<>();
+        List<GeminiClient.LinkContext> remaining = contexts;
+        int attempts = 0;
+        for (ModelState model : explanationModels) {
+            if (remaining.isEmpty() || attempts == 2) break;
+            int modelLimit = models.contains(model) ? requestsPerMinute : explanationRequestsPerMinute;
+            if (!model.tryAcquire(clock.millis(), modelLimit)) {
+                log.info("Gemini explanation model skipped: model={}, reason=cooldown or local rate limit", model.name);
+                continue;
+            }
+            attempts++;
+            try {
+                log.debug("Gemini explanation request: model={}, edges={}", model.name, remaining.size());
+                explanations.putAll(geminiClient.explain(model.name, remaining));
+                remaining = remaining.stream().filter(context -> !explanations.containsKey(context.edgeIndex())).toList();
+            } catch (GeminiUpstreamException failure) {
+                applyCooldown(model, failure);
+                log.debug("Gemini explanations unavailable: model={}, status={}, detail={}",
+                        model.name, failure.status(), failure.getMessage());
+            }
         }
+        log.debug("Gemini explanation batch: attempts={}, edges={}, missing={}", attempts, contexts.size(), remaining.size());
+        return Map.copyOf(explanations);
     }
 
     private boolean applyCooldown(ModelState model, GeminiUpstreamException failure) {

@@ -1,5 +1,6 @@
 package com.example.wikiconnectionfinder.client;
 
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 public final class WikipediaRequestContext {
@@ -8,6 +9,11 @@ public final class WikipediaRequestContext {
     private int titleResolutionRequests;
     private int cacheHits;
     private int rateLimitResponses;
+    private int htmlRequests;
+    private int retries;
+    private long requestNanos;
+    private long htmlFetchNanos;
+    private long retryWaitNanos;
 
     public WikipediaRequestContext(BooleanSupplier deadlineExceeded) {
         this.deadlineExceeded = deadlineExceeded;
@@ -28,6 +34,23 @@ public final class WikipediaRequestContext {
         rateLimitResponses++;
     }
 
+    void recordRequestTime(long nanos) {
+        requestNanos += nanos;
+    }
+
+    void recordHtmlFetch(long nanos) {
+        htmlRequests++;
+        htmlFetchNanos += nanos;
+    }
+
+    void recordRetry() {
+        retries++;
+    }
+
+    void recordRetryWait(long nanos) {
+        retryWaitNanos += nanos;
+    }
+
     public void recordCacheHits(int count) {
         cacheHits += count;
     }
@@ -46,5 +69,25 @@ public final class WikipediaRequestContext {
 
     public int rateLimitResponses() {
         return rateLimitResponses;
+    }
+
+    public int htmlRequests() {
+        return htmlRequests;
+    }
+
+    public int retries() {
+        return retries;
+    }
+
+    public long requestMillis() {
+        return TimeUnit.NANOSECONDS.toMillis(requestNanos);
+    }
+
+    public long htmlFetchMillis() {
+        return TimeUnit.NANOSECONDS.toMillis(htmlFetchNanos);
+    }
+
+    public long retryWaitMillis() {
+        return TimeUnit.NANOSECONDS.toMillis(retryWaitNanos);
     }
 }

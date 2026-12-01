@@ -2,8 +2,12 @@ package com.example.wikiconnectionfinder.controller;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import com.example.wikiconnectionfinder.client.WikipediaClient;
+import com.example.wikiconnectionfinder.dto.ArticleExplored;
 import com.example.wikiconnectionfinder.dto.ConnectionExplanationsResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionPathArticle;
 import com.example.wikiconnectionfinder.dto.ConnectionResponse;
@@ -22,9 +26,15 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(controllers = {ConnectionController.class, ApiExceptionHandler.class})
@@ -112,5 +122,73 @@ class ConnectionControllerTest {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.detail")
                         .value("Wikipedia is rate limiting requests; please try again later"));
+    }
+
+    @Test
+    void streamsExploredArticlesBeforeTheEnrichedResult() throws Exception {
+        CountDownLatch progressSent = new CountDownLatch(1);
+        CountDownLatch finishSearch = new CountDownLatch(1);
+        when(wikipediaClient.getArticleDescriptions(List.of(1L, 2L))).thenReturn(Map.of(1L, "An article"));
+        when(aiGuidedConnectionService.findConnection(eq(1L), eq(2L), any())).thenAnswer(invocation -> {
+            Consumer<ArticleExplored> progress = invocation.getArgument(2);
+            progress.accept(new ArticleExplored("Source", 1));
+            progressSent.countDown();
+            assertThat(finishSearch.await(5, TimeUnit.SECONDS)).isTrue();
+            return new ConnectionResponse(ConnectionStatus.FOUND, null,
+                    List.of(new ConnectionPathArticle(1, "Source"), new ConnectionPathArticle(2, "Target")),
+                    1, 1, false);
+        });
+
+        var stream = mockMvc.perform(post("/api/wiki-con-finder/connections/stream")
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourcePageId\":1,\"targetPageId\":2,\"aiGuided\":true}"))
+                .andExpect(request().asyncStarted()).andReturn();
+
+        try {
+            assertThat(progressSent.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(stream.getResponse().getContentAsString())
+                    .contains("event:ARTICLE_EXPLORED").doesNotContain("event:SEARCH_COMPLETED");
+        } finally {
+            finishSearch.countDown();
+        }
+        stream.getAsyncResult(5000);
+        String body = mockMvc.perform(asyncDispatch(stream))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body.lines().toList()).containsSubsequence("event:ARTICLE_EXPLORED", "event:SEARCH_COMPLETED");
+        assertThat(body).contains("\"title\":\"Source\"", "\"expandedArticles\":1",
+                "\"status\":\"FOUND\"", "\"description\":\"An article\"");
+    }
+
+    @Test
+    void streamsUpstreamErrorsAfterProgress() throws Exception {
+        when(connectionService.findConnection(eq(1L), eq(2L), any())).thenAnswer(invocation -> {
+            Consumer<ArticleExplored> progress = invocation.getArgument(2);
+            progress.accept(new ArticleExplored("Source", 1));
+            throw new WikipediaRateLimitException(new RuntimeException("upstream 429"));
+        });
+
+        var stream = mockMvc.perform(post("/api/wiki-con-finder/connections/stream")
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourcePageId\":1,\"targetPageId\":2}"))
+                .andExpect(request().asyncStarted()).andReturn();
+
+        stream.getAsyncResult(5000);
+        String body = mockMvc.perform(asyncDispatch(stream)).andReturn().getResponse().getContentAsString();
+        assertThat(body.lines().toList()).containsSubsequence("event:ARTICLE_EXPLORED", "event:SEARCH_ERROR");
+        assertThat(body).contains("Wikipedia is rate limiting requests; please try again later");
+    }
+
+    @Test
+    void rejectsInvalidIdsBeforeOpeningStream() throws Exception {
+        mockMvc.perform(post("/api/wiki-con-finder/connections/stream")
+                        .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_PROBLEM_JSON)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourcePageId\":0,\"targetPageId\":2}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("sourcePageId must be positive"));
     }
 }

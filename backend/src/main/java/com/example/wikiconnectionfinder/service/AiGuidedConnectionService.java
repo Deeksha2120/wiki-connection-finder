@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 import com.example.wikiconnectionfinder.client.ArticleLinksData;
@@ -22,11 +23,13 @@ import com.example.wikiconnectionfinder.client.TitleBatchLinksResult;
 import com.example.wikiconnectionfinder.client.WikipediaClient;
 import com.example.wikiconnectionfinder.client.WikipediaRequestContext;
 import com.example.wikiconnectionfinder.dto.ConnectionLimitReason;
+import com.example.wikiconnectionfinder.dto.ArticleExplored;
 import com.example.wikiconnectionfinder.dto.ConnectionPathArticle;
 import com.example.wikiconnectionfinder.dto.ConnectionResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionStatus;
 import com.example.wikiconnectionfinder.exception.ArticleNotFoundException;
 import com.example.wikiconnectionfinder.exception.GeminiUpstreamException;
+import com.example.wikiconnectionfinder.service.ProseLinkCache.ProseArticle;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,10 +42,14 @@ public class AiGuidedConnectionService {
     private static final int RANK_STEP = 10;
     private static final int DEPTH_PENALTY = 25;
     private static final int FALLBACK_PENALTY = 10_000;
+    private static final int FIRST_PASS_SIZE = 5;
+    private static final Comparator<QueueEntry> EXPLORATION_ORDER = Comparator
+            .comparing(QueueEntry::priority).thenComparingInt(QueueEntry::score).thenComparingLong(QueueEntry::sequence);
 
     private final WikipediaClient wikipediaClient;
     private final GeminiRankingService geminiRankingService;
     private final ConnectionEvidenceStore evidenceStore;
+    private final ProseLinkCache proseLinkCache;
     private final boolean proseLinks;
     private final int maxDepth;
     private final int maxExpandedArticles;
@@ -52,18 +59,19 @@ public class AiGuidedConnectionService {
 
     @Autowired
     public AiGuidedConnectionService(WikipediaClient wikipediaClient,
-            GeminiRankingService geminiRankingService, ConnectionEvidenceStore evidenceStore,
+            GeminiRankingService geminiRankingService, ConnectionEvidenceStore evidenceStore, ProseLinkCache proseLinkCache,
             @Value("${connection-search.max-depth:6}") int maxDepth,
             @Value("${connection-search.max-expanded-articles:100}") int maxExpandedArticles,
             @Value("${connection-search.ai-guided.max-duration:5m}") Duration maxDuration,
             @Value("${connection-search.max-gemini-calls:20}") int maxGeminiCalls,
             @Value("${connection-search.ai-guided.prose-links:true}") boolean proseLinks) {
-        this(wikipediaClient, geminiRankingService, evidenceStore, maxDepth, maxExpandedArticles,
+        this(wikipediaClient, geminiRankingService, evidenceStore, proseLinkCache, maxDepth, maxExpandedArticles,
                 maxDuration, maxGeminiCalls, proseLinks, System::nanoTime);
     }
 
     AiGuidedConnectionService(WikipediaClient wikipediaClient,
-            GeminiRankingService geminiRankingService, ConnectionEvidenceStore evidenceStore, int maxDepth,
+            GeminiRankingService geminiRankingService, ConnectionEvidenceStore evidenceStore, ProseLinkCache proseLinkCache,
+            int maxDepth,
             int maxExpandedArticles, Duration maxDuration, int maxGeminiCalls, boolean proseLinks, LongSupplier nanoTime) {
         if (maxDepth < 1 || maxExpandedArticles < 1 || maxDuration.isZero()
                 || maxDuration.isNegative() || maxGeminiCalls < 0) {
@@ -72,6 +80,7 @@ public class AiGuidedConnectionService {
         this.wikipediaClient = wikipediaClient;
         this.geminiRankingService = geminiRankingService;
         this.evidenceStore = evidenceStore;
+        this.proseLinkCache = proseLinkCache;
         this.proseLinks = proseLinks;
         this.maxDepth = maxDepth;
         this.maxExpandedArticles = maxExpandedArticles;
@@ -81,6 +90,10 @@ public class AiGuidedConnectionService {
     }
 
     public ConnectionResponse findConnection(long sourcePageId, long targetPageId) {
+        return findConnection(sourcePageId, targetPageId, progress -> {});
+    }
+
+    public ConnectionResponse findConnection(long sourcePageId, long targetPageId, Consumer<ArticleExplored> onExplored) {
         long startedAt = nanoTime.getAsLong();
         BooleanSupplier deadlineExceeded = () -> nanoTime.getAsLong() - startedAt >= maxDuration.toNanos();
         WikipediaRequestContext context = new WikipediaRequestContext(deadlineExceeded);
@@ -89,21 +102,27 @@ public class AiGuidedConnectionService {
         String outcome = "ERROR";
         try {
             ConnectionResponse response = search(sourcePageId, targetPageId, context, deadlineExceeded,
-                    metrics, rankingSession);
+                    metrics, rankingSession, onExplored);
             outcome = response.status().name();
             return response;
         } finally {
             long elapsedMs = Math.max(0, nanoTime.getAsLong() - startedAt) / 1_000_000;
             log.debug("AI-guided metrics: outcome={}, proseLinks={}, elapsedMs={}, wikipediaRequests={}, "
+                            + "wikipediaRequestMs={}, htmlRequests={}, htmlFetchMs={}, proseExtractionMs={}, "
+                            + "proseCacheHits={}, proseCacheMisses={}, "
+                            + "wikipedia429s={}, wikipediaRetries={}, wikipediaRetryWaitMs={}, "
                             + "geminiCalls={}, geminiLatencyMs={}, expandedArticles={}",
-                    outcome, proseLinks, elapsedMs, context.totalRequests(), rankingSession.attempts(),
+                    outcome, proseLinks, elapsedMs, context.totalRequests(), context.requestMillis(),
+                    context.htmlRequests(), context.htmlFetchMillis(), metrics.proseExtractionNanos / 1_000_000,
+                    metrics.proseCacheHits, metrics.proseCacheMisses,
+                    context.rateLimitResponses(), context.retries(), context.retryWaitMillis(), rankingSession.attempts(),
                     rankingSession.latencyMs(), metrics.expandedArticles);
         }
     }
 
     private ConnectionResponse search(long sourcePageId, long targetPageId,
             WikipediaRequestContext context, BooleanSupplier deadlineExceeded, SearchMetrics metrics,
-            GeminiRankingService.Session rankingSession) {
+            GeminiRankingService.Session rankingSession, Consumer<ArticleExplored> onExplored) {
         PageResolutionResult<Long> endpoints = wikipediaClient.resolvePageIds(
                 List.of(sourcePageId, targetPageId), context);
         if (!endpoints.complete()) {
@@ -124,12 +143,13 @@ public class AiGuidedConnectionService {
         }
 
         PriorityQueue<QueueEntry> queue = new PriorityQueue<>(Comparator
-                .comparingInt(QueueEntry::score).thenComparingLong(QueueEntry::sequence));
-        Map<String, Integer> bestScores = new HashMap<>();
+                .comparing((QueueEntry entry) -> entry.depth() >= maxDepth)
+                .thenComparing(EXPLORATION_ORDER));
+        Map<String, QueueEntry> bestEntries = new HashMap<>();
         Set<Long> expandedIds = new HashSet<>();
         long sequence = 0;
-        queue.add(new QueueEntry(source.title(), 0, null, null, 0, sequence++));
-        bestScores.put(source.title(), 0);
+        sequence = enqueue(queue, bestEntries, new QueueEntry(source.title(), 0, null, null,
+                Priority.FIRST_PASS, 0, sequence));
         boolean incomplete = false;
         boolean depthLimited = false;
 
@@ -144,7 +164,7 @@ public class AiGuidedConnectionService {
             }
 
             QueueEntry entry = queue.remove();
-            if (entry.score() != bestScores.getOrDefault(entry.title(), Integer.MAX_VALUE)) {
+            if (entry != bestEntries.get(entry.title())) {
                 continue;
             }
             if (entry.depth() >= maxDepth) {
@@ -152,9 +172,9 @@ public class AiGuidedConnectionService {
                 continue;
             }
 
-            log.debug("AI-guided expansion: depth={}, title='{}', score={}, queueSize={}, expanded={}",
-                    entry.depth(), entry.title(), entry.score(), queue.size(), metrics.expandedArticles);
-            Expansion data = loadExpansion(entry.title(), context);
+            log.debug("AI-guided expansion: depth={}, title='{}', priority={}, score={}, queueSize={}, expanded={}",
+                    entry.depth(), entry.title(), entry.priority(), entry.score(), queue.size(), metrics.expandedArticles);
+            Expansion data = loadExpansion(entry.title(), entry.parent() == null ? source : null, context, metrics);
             if (proseLinks && deadlineExceeded.getAsBoolean()) {
                 return complete(ConnectionStatus.LIMIT_REACHED, ConnectionLimitReason.TIME_LIMIT,
                         List.of(), null, metrics.expandedArticles);
@@ -174,6 +194,7 @@ public class AiGuidedConnectionService {
                 continue;
             }
             metrics.expandedArticles++;
+            onExplored.accept(new ArticleExplored(currentArticle.title(), metrics.expandedArticles));
 
             List<String> candidates = new ArrayList<>(new LinkedHashSet<>(data.titles()));
             if (candidates.remove(target.title())) {
@@ -197,14 +218,15 @@ public class AiGuidedConnectionService {
             for (int rank = 0; rank < ranked.size(); rank++) {
                 String title = ranked.get(rank);
                 int score = entry.score() + DEPTH_PENALTY + (rank * RANK_STEP);
-                sequence = enqueue(queue, bestScores, title, entry.depth() + 1,
-                        current, data.evidence().get(title), score, sequence);
+                Priority priority = rank < FIRST_PASS_SIZE ? Priority.FIRST_PASS : Priority.REMAINING_RANKED;
+                sequence = enqueue(queue, bestEntries, new QueueEntry(title, entry.depth() + 1,
+                        current, data.evidence().get(title), priority, score, sequence));
             }
             for (String title : candidates) {
                 if (!rankedSet.contains(title)) {
                     int score = entry.score() + DEPTH_PENALTY + FALLBACK_PENALTY;
-                    sequence = enqueue(queue, bestScores, title, entry.depth() + 1,
-                            current, data.evidence().get(title), score, sequence);
+                    sequence = enqueue(queue, bestEntries, new QueueEntry(title, entry.depth() + 1,
+                            current, data.evidence().get(title), Priority.UNRANKED, score, sequence));
                 }
             }
         }
@@ -220,12 +242,12 @@ public class AiGuidedConnectionService {
         return complete(ConnectionStatus.NOT_FOUND, null, List.of(), null, metrics.expandedArticles);
     }
 
-    private Expansion loadExpansion(String title, WikipediaRequestContext context) {
+    private Expansion loadExpansion(String title, CanonicalArticle knownArticle,
+            WikipediaRequestContext context, SearchMetrics metrics) {
         if (proseLinks) {
-            var parsed = wikipediaClient.getArticleHtmlByTitle(title, context);
-            if (parsed == null || !ProseLinks.isArticleTitle(parsed.article().title())) return null;
-            Map<String, String> evidence = ProseLinks.extract(parsed.html());
-            return new Expansion(parsed.article(), List.copyOf(evidence.keySet()), evidence, true);
+            ProseArticle article = loadProse(title, knownArticle, context, metrics);
+            return article == null ? null : new Expansion(article.article(), List.copyOf(article.evidence().keySet()),
+                    article.evidence(), true);
         }
         TitleBatchLinksResult result = wikipediaClient.getOutgoingLinksByTitles(List.of(title), context);
         ArticleLinksData data = result.articles().get(title);
@@ -233,14 +255,37 @@ public class AiGuidedConnectionService {
                 result.complete() && data.complete());
     }
 
-    private long enqueue(PriorityQueue<QueueEntry> queue, Map<String, Integer> bestScores,
-            String title, int depth, PathNode parent, String incomingEvidence, int score, long sequence) {
-        Integer previous = bestScores.get(title);
-        if (previous == null || score < previous) {
-            bestScores.put(title, score);
-            queue.add(new QueueEntry(title, depth, parent, incomingEvidence, score, sequence++));
+    private ProseArticle loadProse(String title, CanonicalArticle knownArticle,
+            WikipediaRequestContext context, SearchMetrics metrics) {
+        ProseArticle hit = knownArticle == null ? proseLinkCache.get(title) : proseLinkCache.get(knownArticle);
+        if (hit != null) {
+            metrics.proseCacheHits++;
+            return hit;
         }
-        return sequence;
+        metrics.proseCacheMisses++;
+        var parsed = wikipediaClient.getArticleHtmlByTitle(title, context);
+        if (parsed == null || !ProseLinks.isArticleTitle(parsed.article().title())) return null;
+        long startedAt = System.nanoTime();
+        ProseArticle article;
+        try {
+            article = new ProseArticle(parsed.article(), ProseLinks.extract(parsed.html()));
+        } finally {
+            metrics.proseExtractionNanos += System.nanoTime() - startedAt;
+        }
+        if (!parsed.html().isBlank()) {
+            proseLinkCache.put(title, article);
+        }
+        return article;
+    }
+
+    private long enqueue(PriorityQueue<QueueEntry> queue, Map<String, QueueEntry> bestEntries, QueueEntry entry) {
+        QueueEntry previous = bestEntries.get(entry.title());
+        if (previous == null || queue.comparator().compare(entry, previous) < 0) {
+            bestEntries.put(entry.title(), entry);
+            queue.add(entry);
+            return entry.sequence() + 1;
+        }
+        return entry.sequence();
     }
 
     private ConnectionResponse found(PathNode target, int expanded) {
@@ -275,7 +320,12 @@ public class AiGuidedConnectionService {
         return new ConnectionResponse(status, limitReason, path, degrees, expanded, false);
     }
 
-    private record QueueEntry(String title, int depth, PathNode parent, String incomingEvidence, int score, long sequence) {
+    private enum Priority {
+        FIRST_PASS, REMAINING_RANKED, UNRANKED
+    }
+
+    private record QueueEntry(String title, int depth, PathNode parent, String incomingEvidence,
+            Priority priority, int score, long sequence) {
     }
 
     private record PathNode(CanonicalArticle article, PathNode parent, String incomingEvidence) {
@@ -286,5 +336,8 @@ public class AiGuidedConnectionService {
 
     private static final class SearchMetrics {
         private int expandedArticles;
+        private int proseCacheHits;
+        private int proseCacheMisses;
+        private long proseExtractionNanos;
     }
 }
