@@ -1,7 +1,10 @@
 package com.example.wikiconnectionfinder.controller;
 
 import java.util.List;
+import java.util.Map;
 
+import com.example.wikiconnectionfinder.client.WikipediaClient;
+import com.example.wikiconnectionfinder.dto.ConnectionExplanationsResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionPathArticle;
 import com.example.wikiconnectionfinder.dto.ConnectionResponse;
 import com.example.wikiconnectionfinder.dto.ConnectionStatus;
@@ -9,9 +12,12 @@ import com.example.wikiconnectionfinder.exception.ApiExceptionHandler;
 import com.example.wikiconnectionfinder.exception.WikipediaRateLimitException;
 import com.example.wikiconnectionfinder.service.ConnectionService;
 import com.example.wikiconnectionfinder.service.AiGuidedConnectionService;
+import com.example.wikiconnectionfinder.service.ConnectionDetailsService;
+import com.example.wikiconnectionfinder.service.ConnectionExplanationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -22,6 +28,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(controllers = {ConnectionController.class, ApiExceptionHandler.class})
+@Import(ConnectionDetailsService.class)
 class ConnectionControllerTest {
     @Autowired
     private MockMvc mockMvc;
@@ -32,8 +39,15 @@ class ConnectionControllerTest {
     @MockitoBean
     private AiGuidedConnectionService aiGuidedConnectionService;
 
+    @MockitoBean
+    private WikipediaClient wikipediaClient;
+
+    @MockitoBean
+    private ConnectionExplanationService explanationService;
+
     @Test
     void returnsConnectionResponse() throws Exception {
+        when(wikipediaClient.getArticleDescriptions(List.of(1L, 2L))).thenReturn(Map.of(1L, "An article"));
         when(connectionService.findConnection(1, 2)).thenReturn(new ConnectionResponse(ConnectionStatus.FOUND,
                 null,
                 List.of(new ConnectionPathArticle(1, "Source"), new ConnectionPathArticle(2, "Target")),
@@ -46,8 +60,23 @@ class ConnectionControllerTest {
                 .andExpect(jsonPath("$.status").value("FOUND"))
                 .andExpect(jsonPath("$.limitReason").isEmpty())
                 .andExpect(jsonPath("$.path[1].pageId").value(2))
+                .andExpect(jsonPath("$.path[0].description").value("An article"))
+                .andExpect(jsonPath("$.path[1].description").isEmpty())
                 .andExpect(jsonPath("$.degrees").value(1))
                 .andExpect(jsonPath("$.shortestPathGuaranteed").value(true));
+    }
+
+    @Test
+    void returnsDirectedEdgeExplanations() throws Exception {
+        when(explanationService.explain(List.of(1L, 2L))).thenReturn(new ConnectionExplanationsResponse(List.of(
+                new ConnectionExplanationsResponse.Edge(1, 2, "Explanation", "Evidence", "https://en.wikipedia.org/?curid=1"))));
+
+        mockMvc.perform(post("/api/wiki-con-finder/connections/explain")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"pageIds\":[1,2]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.explanations[0].fromPageId").value(1))
+                .andExpect(jsonPath("$.explanations[0].toPageId").value(2))
+                .andExpect(jsonPath("$.explanations[0].explanation").value("Explanation"));
     }
 
     @Test

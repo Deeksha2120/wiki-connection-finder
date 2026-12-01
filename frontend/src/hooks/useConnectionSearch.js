@@ -1,0 +1,69 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { explainConnection, findConnection } from '../api/connections.js';
+import { searchArticles } from '../api/searchArticles.js';
+import { getExampleArticle, preloadExampleArticles } from '../api/exampleArticles.js';
+
+async function resolveArticle(field, signal) {
+  if (field.article) return field.article;
+
+  await preloadExampleArticles();
+  if (signal.aborted) return;
+  const example = getExampleArticle(field.text);
+  if (example) return example;
+
+  // Require an exact match if the preload was unavailable.
+  const results = await searchArticles(field.text, { limit: 5, signal });
+  const article = results.find(result => result.title.toLowerCase() === field.text.toLowerCase());
+  if (!article) throw new Error(`Choose “${field.text}” from the Wikipedia dropdown to continue.`);
+  return article;
+}
+
+export function useConnectionSearch() {
+  const [search, setSearch] = useState(null);
+  const activeRequest = useRef(null);
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
+
+  const cancel = useCallback(() => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setSearch(null);
+  }, []);
+
+  async function start(source, destination) {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const { signal } = controller;
+    const endpoints = { source: source.text, destination: destination.text };
+    setSearch({ ...endpoints, stage: 'loading' });
+
+    let result;
+    try {
+      const [from, to] = await Promise.all([resolveArticle(source, signal), resolveArticle(destination, signal)]);
+      if (signal.aborted) return;
+      result = await findConnection(from.pageId, to.pageId, signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        controller.abort();
+        setSearch({ ...endpoints, stage: 'result', error: error.message });
+      }
+      return;
+    }
+    if (signal.aborted) return;
+
+    const hasEdges = result.status === 'FOUND' && result.path.length > 1;
+    const screen = { ...endpoints, stage: 'result', result };
+    setSearch({ ...screen, explanations: [], explanationStatus: hasEdges ? 'loading' : 'ready' });
+    if (!hasEdges) return;
+
+    try {
+      const explanations = await explainConnection(result.path, signal);
+      if (!signal.aborted) setSearch({ ...screen, explanations, explanationStatus: 'ready' });
+    } catch {
+      if (!signal.aborted) setSearch({ ...screen, explanations: [], explanationStatus: 'error' });
+    }
+  }
+
+  return { search, start, cancel };
+}

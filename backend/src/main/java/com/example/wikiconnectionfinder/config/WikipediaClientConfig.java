@@ -17,7 +17,7 @@ public class WikipediaClientConfig {
             RestClient.Builder builder,
             @Value("${wikipedia.user-agent:WikiConnectionFinder/0.0.1 (https://github.com/Deeksha2120/wiki-connection-finder)}") String userAgent,
             @Value("${wikipedia.connect-timeout:3s}") Duration connectTimeout,
-            @Value("${wikipedia.read-timeout:10s}") Duration readTimeout) {
+            @Value("${wikipedia.read-timeout:25s}") Duration readTimeout) {
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(readTimeout);

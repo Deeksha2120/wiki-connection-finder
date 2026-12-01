@@ -1,5 +1,6 @@
 package com.example.wikiconnectionfinder.client;
 
+import java.util.List;
 import com.example.wikiconnectionfinder.dto.ArticleLinksResponse;
 import com.example.wikiconnectionfinder.exception.ArticleNotFoundException;
 import com.example.wikiconnectionfinder.exception.WikipediaUpstreamException;
@@ -60,6 +61,47 @@ class WikipediaClientTest {
                 .andRespond(withSuccess("{\"batchcomplete\":true,\"query\":{\"pages\":[]}}", MediaType.APPLICATION_JSON));
 
         assertThat(new WikipediaClient(restClient, 100).search("no match", 5)).isEmpty();
+    }
+
+    @Test
+    void fetchesDescriptionsInOneBatchAndSkipsMissingValues() {
+        server.expect(once(), queryParam("pageids", "1%7C2"))
+                .andExpect(queryParam("ppprop", "wikibase-shortdesc"))
+                .andRespond(withSuccess("""
+                        {"query":{"pages":[{"pageid":1,"pageprops":{"wikibase-shortdesc":"Short description"}},
+                        {"pageid":2}]}}
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThat(new WikipediaClient(restClient, 100).getArticleDescriptions(List.of(1L, 2L)))
+                .containsOnlyKeys(1L).containsEntry(1L, "Short description");
+        server.verify();
+    }
+
+    @Test
+    void fetchesRenderedHtmlByPageId() {
+        server.expect(once(), queryParam("action", "parse"))
+                .andExpect(queryParam("pageid", "1"))
+                .andExpect(queryParam("prop", "text"))
+                .andRespond(withSuccess("{\"parse\":{\"text\":\"<p>Example</p>\"}}", MediaType.APPLICATION_JSON));
+
+        assertThat(new WikipediaClient(restClient, 100).getArticleHtml(1)).isEqualTo("<p>Example</p>");
+        server.verify();
+    }
+
+    @Test
+    void parsesByTitleAndReturnsCanonicalRedirectTargetInOneRequest() {
+        server.expect(once(), queryParam("action", "parse"))
+                .andExpect(queryParam("page", "Alias%20%26%20more"))
+                .andExpect(queryParam("redirects", "1"))
+                .andRespond(withSuccess("""
+                        {"parse":{"pageid":42,"title":"Canonical","text":"<p>Example</p>"}}
+                        """, MediaType.APPLICATION_JSON));
+        var context = new WikipediaRequestContext(() -> false);
+
+        assertThat(new WikipediaClient(restClient, 100).getArticleHtmlByTitle("Alias & more", context))
+                .isEqualTo(new ParsedArticle(new CanonicalArticle(42, "Canonical"), "<p>Example</p>"));
+        assertThat(context.totalRequests()).isEqualTo(1);
+        server.verify();
     }
 
     @Test

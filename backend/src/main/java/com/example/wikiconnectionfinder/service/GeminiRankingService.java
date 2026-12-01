@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
@@ -81,15 +82,9 @@ public class GeminiRankingService {
                         session.latencyMs - initialLatency);
             } catch (GeminiUpstreamException failure) {
                 session.latencyMs += (System.nanoTime() - startedAt) / 1_000_000;
-                if (!(failure.getCause() instanceof RestClientResponseException upstream)
-                        || (upstream.getStatusCode().value() != 429 && upstream.getStatusCode().value() != 503)) {
+                if (!applyCooldown(model, failure)) {
                     throw failure;
                 }
-                long now = clock.millis();
-                long until = cooldownUntil(upstream, now);
-                model.coolDown(until);
-                log.debug("Gemini model cooling down: model={}, upstreamStatus={}, cooldownMs={}",
-                        model.name, upstream.getStatusCode().value(), until - now);
                 lastFailure = failure;
                 previous = model;
             }
@@ -98,6 +93,31 @@ public class GeminiRankingService {
             throw lastFailure;
         }
         throw new GeminiUpstreamException("No Gemini ranking model is available", HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    Map<Integer, String> explain(List<GeminiClient.LinkContext> contexts) {
+        if (contexts.isEmpty()) return Map.of();
+        ModelState model = selectModel(null, null);
+        if (model == null) return Map.of();
+        try {
+            return geminiClient.explain(model.name, contexts);
+        } catch (GeminiUpstreamException failure) {
+            applyCooldown(model, failure);
+            log.debug("Gemini explanations unavailable: {}", failure.getMessage());
+            return Map.of();
+        }
+    }
+
+    private boolean applyCooldown(ModelState model, GeminiUpstreamException failure) {
+        if (!(failure.getCause() instanceof RestClientResponseException upstream)) return false;
+        int status = upstream.getStatusCode().value();
+        if (status != 429 && status != 503) return false;
+        long now = clock.millis();
+        long until = cooldownUntil(upstream, now);
+        model.coolDown(until);
+        log.debug("Gemini model cooling down: model={}, upstreamStatus={}, cooldownMs={}",
+                model.name, status, until - now);
+        return true;
     }
 
     private ModelState selectModel(ModelState preferred, ModelState excluded) {

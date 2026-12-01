@@ -1,0 +1,74 @@
+.constellation {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.network {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.constellation-cycle {
+  --scale-x: 1;
+  --scale-y: 1;
+  transform-box: view-box;
+  transform-origin: center;
+  transform: scale(var(--scale-x), var(--scale-y));
+  animation: fade-constellation linear both;
+}
+.constellation-cycle[data-flip-x="true"] { --scale-x: -1; }
+.constellation-cycle[data-flip-y="true"] { --scale-y: -1; }
+@keyframes fade-constellation {
+  0%, 97% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.stardust { fill: var(--stardust); opacity: .47; }
+.constellation-branch {
+  stroke: var(--branch);
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  opacity: .72;
+  stroke-dasharray: 1;
+  animation: draw-branch 460ms ease-out both;
+}
+.constellation-crosslink {
+  stroke: var(--crosslink);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 5;
+  opacity: .55;
+  animation: reveal-star 253ms ease-out both;
+}
+.constellation-star { animation: reveal-star 267ms ease-out both; }
+.star-rays { stroke: var(--ray); stroke-width: 1.35; stroke-linecap: round; }
+.star-core { fill: var(--star-core); stroke: var(--branch); stroke-width: 1; }
+.star-center { fill: var(--star-center); }
+.constellation-star[data-endpoint] .star-rays { stroke: var(--endpoint-ray); stroke-width: 2; }
+.constellation-star[data-endpoint] .star-center { fill: var(--white); }
+@keyframes draw-branch { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes reveal-star { from { opacity: 0; } }
+.constellation-branch[data-arrival] { stroke: var(--arrival-accent); stroke-width: 2.5; opacity: .9; }
+.arrival-ring { fill: none; stroke: var(--arrival-ring); stroke-width: 1.4; }
+.constellation-star[data-arrival] { animation-duration: 433ms; }
+.constellation-star[data-arrival] .star-core { fill: var(--arrival-core); stroke: var(--arrival-accent); }
+[data-arrival="mobile"] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .constellation-cycle, .constellation-branch, .constellation-crosslink, .constellation-star { animation: none; }
+}
+
+@media (max-width: 660px) {
+  [data-arrival="mobile"] { display: inline; }
+  [data-arrival="desktop"] { display: none; }
+  .constellation-cycle[data-flip-x="true"] { --scale-x: 1; }
+
+  .network {
+    position: absolute;
+    width: 720px;
+    max-width: none;
+    height: 360px;
+    right: -32px;
+    top: 18px;
+    opacity: .77;
+  }
+}

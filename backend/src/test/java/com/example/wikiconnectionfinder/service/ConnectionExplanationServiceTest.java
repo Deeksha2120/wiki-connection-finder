@@ -1,0 +1,101 @@
+package com.example.wikiconnectionfinder.service;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+
+import com.example.wikiconnectionfinder.client.CanonicalArticle;
+import com.example.wikiconnectionfinder.client.GeminiClient;
+import com.example.wikiconnectionfinder.client.GeminiClient.LinkContext;
+import com.example.wikiconnectionfinder.client.PageResolutionResult;
+import com.example.wikiconnectionfinder.client.WikipediaClient;
+import com.example.wikiconnectionfinder.dto.ConnectionExplanationsResponse.Edge;
+import com.example.wikiconnectionfinder.exception.GeminiUpstreamException;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class ConnectionExplanationServiceTest {
+    private final WikipediaClient wiki = mock(WikipediaClient.class);
+    private final GeminiClient gemini = mock(GeminiClient.class);
+    private final ConnectionEvidenceStore evidenceStore = new ConnectionEvidenceStore();
+    private final ConnectionExplanationService service = new ConnectionExplanationService(wiki,
+            new GeminiRankingService(gemini, "primary,backup", 15), evidenceStore, 6);
+
+    @Test
+    void reusesEvidenceFromProseSearchWithoutFetchingWikipediaAgain() {
+        var context = new LinkContext(0, "Alpha", "Beta", "Alpha used Beta in its original design.");
+        evidenceStore.put(List.of(1L, 2L), List.of(context));
+        when(gemini.explain("primary", List.of(context))).thenReturn(Map.of(0, "Alpha used Beta."));
+
+        assertThat(service.explain(List.of(1L, 2L)).explanations()).containsExactly(
+                new Edge(1, 2, "Alpha used Beta.", context.excerpt(), "https://en.wikipedia.org/?curid=1"));
+        verifyNoInteractions(wiki);
+    }
+
+    @Test
+    void explainsAllContextualHopsInOneRequestAndSkipsDestinationHtml() {
+        resolve(1L, 2L, 3L);
+        when(wiki.getArticleHtml(1)).thenReturn("<p>Alpha used <a href='/wiki/Beta'>Beta</a> in its original design.</p>");
+        when(wiki.getArticleHtml(2)).thenReturn("<p>Beta came from <a href='./Gamma#Origins'>Gamma</a> in an early version.</p>");
+        List<LinkContext> contexts = List.of(
+                new LinkContext(0, "Alpha", "Beta", "Alpha used Beta in its original design."),
+                new LinkContext(1, "Beta", "Gamma", "Beta came from Gamma in an early version."));
+        when(gemini.explain("primary", contexts)).thenReturn(Map.of(1, "Beta originated from Gamma."));
+
+        assertThat(service.explain(List.of(1L, 2L, 3L)).explanations()).containsExactly(
+                new Edge(1, 2, contexts.getFirst().excerpt(), contexts.getFirst().excerpt(), "https://en.wikipedia.org/?curid=1"),
+                new Edge(2, 3, "Beta originated from Gamma.", contexts.getLast().excerpt(), "https://en.wikipedia.org/?curid=2"));
+        verify(gemini).explain("primary", contexts);
+        verify(wiki, never()).getArticleHtml(3);
+    }
+
+    @Test
+    void doesNotInventContextForNavigationOrPlainMentions() {
+        resolve(1L, 2L);
+        when(wiki.getArticleHtml(1)).thenReturn("""
+                <p>Beta is mentioned, without an article link.</p>
+                <nav><p>Read <a href='/wiki/Beta'>Beta</a> in this navigation section.</p></nav>
+                <p>External <a href='https://example.com/wiki/Beta'>Beta</a> reference only.</p>
+                """);
+
+        Edge edge = service.explain(List.of(1L, 2L)).explanations().getFirst();
+        assertThat(edge.evidence()).isNull();
+        assertThat(edge.explanation()).isEqualTo("No explanatory context was found for this hop.");
+        verifyNoInteractions(gemini);
+    }
+
+    @Test
+    void returnsWikipediaEvidenceWhenGeminiFailsWithoutRetrying() {
+        resolve(1L, 2L);
+        when(wiki.getArticleHtml(1)).thenReturn("<p>Alpha used <a href='/wiki/Beta'>Beta</a> in its original design.</p>");
+        when(gemini.explain(eq("primary"), any())).thenThrow(
+                new GeminiUpstreamException("Unavailable", HttpStatus.SERVICE_UNAVAILABLE));
+
+        Edge edge = service.explain(List.of(1L, 2L)).explanations().getFirst();
+        assertThat(edge.explanation()).isEqualTo(edge.evidence()).contains("original design");
+        verify(gemini, never()).explain(eq("backup"), any());
+    }
+
+    @Test
+    void singleArticleHasNoEdgesAndInvalidPathIsRejected() {
+        assertThat(service.explain(List.of(1L)).explanations()).isEmpty();
+        assertThatThrownBy(() -> service.explain(List.of(1L, -1L))).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(wiki, gemini);
+    }
+
+    private void resolve(Long... ids) {
+        when(wiki.resolvePageIds(eq(List.of(ids)), any(BooleanSupplier.class))).thenReturn(new PageResolutionResult<>(
+                Map.of(1L, new CanonicalArticle(1, "Alpha"), 2L, new CanonicalArticle(2, "Beta"),
+                        3L, new CanonicalArticle(3, "Gamma")), true));
+    }
+}

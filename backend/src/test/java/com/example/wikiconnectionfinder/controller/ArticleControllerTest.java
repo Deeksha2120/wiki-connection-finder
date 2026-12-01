@@ -1,6 +1,7 @@
 package com.example.wikiconnectionfinder.controller;
 
 import java.util.List;
+import java.util.Map;
 
 import com.example.wikiconnectionfinder.dto.ArticleLink;
 import com.example.wikiconnectionfinder.dto.ArticleLinksResponse;
@@ -13,12 +14,14 @@ import com.example.wikiconnectionfinder.service.ArticleService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -51,6 +54,29 @@ class ArticleControllerTest {
         mockMvc.perform(get("/api/wiki-con-finder/articles/search").param("q", "nothing"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.results").isEmpty());
+    }
+
+    @Test
+    void resolvesExampleTitlesInOneBatchAndKeepsRequestedTitlesAsKeys() throws Exception {
+        when(articleService.resolveTitles(List.of("Octopus", "Jazz"))).thenReturn(Map.of(
+                "Octopus", new ArticleSummary(12, "Octopus", null, "https://en.wikipedia.org/?curid=12"),
+                "Jazz", new ArticleSummary(34, "Jazz music", null, "https://en.wikipedia.org/?curid=34")));
+
+        mockMvc.perform(post("/api/wiki-con-finder/articles/resolve")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"titles\":[\"Octopus\",\"Jazz\",\"Octopus\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.Octopus.pageId").value(12))
+                .andExpect(jsonPath("$.Jazz.title").value("Jazz music"));
+        verify(articleService).resolveTitles(List.of("Octopus", "Jazz"));
+    }
+
+    @Test
+    void rejectsInvalidBatchTitle() throws Exception {
+        mockMvc.perform(post("/api/wiki-con-finder/articles/resolve")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"titles\":[\"Octopus|Jazz\"]}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

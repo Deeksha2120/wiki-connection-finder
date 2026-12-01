@@ -4,10 +4,13 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.example.wikiconnectionfinder.client.ArticleLinksData;
 import com.example.wikiconnectionfinder.client.CanonicalArticle;
+import com.example.wikiconnectionfinder.client.GeminiClient.LinkContext;
 import com.example.wikiconnectionfinder.client.PageResolutionResult;
+import com.example.wikiconnectionfinder.client.ParsedArticle;
 import com.example.wikiconnectionfinder.client.TitleBatchLinksResult;
 import com.example.wikiconnectionfinder.client.WikipediaClient;
 import com.example.wikiconnectionfinder.client.WikipediaRequestContext;
@@ -37,6 +40,7 @@ class AiGuidedConnectionServiceTest {
     private GeminiRankingService rankingService;
 
     private final Map<String, ArticleLinksData> graph = new LinkedHashMap<>();
+    private final ConnectionEvidenceStore evidenceStore = new ConnectionEvidenceStore();
 
     @BeforeEach
     void setUp() {
@@ -107,9 +111,86 @@ class AiGuidedConnectionServiceTest {
         assertThat(response.limitReason()).isEqualTo(ConnectionLimitReason.DEPTH_LIMIT);
     }
 
+    @Test
+    void filtersNavigationBeforeTargetCheckAndGeminiRanking() {
+        when(wikipediaClient.getArticleHtmlByTitle(eq("Source"), any())).thenReturn(new ParsedArticle(
+                article(1, "Source"), """
+                <div class='navbox'><p>The navigation box links to <a href='/wiki/Target'>Target</a>.</p></div>
+                <table><tr><td><p>Another template links to <a href='/wiki/Noise'>Noise</a>.</p></td></tr></table>
+                <p>Source describes <a href='/wiki/Bridge_alias'>Bridge</a> in its introduction.</p>
+                <p>See <a href='/wiki/Category:Topics'>Topics</a> for another index.</p>
+                <p>A missing article called <a class='new' href='/wiki/Missing'>Missing</a> is not a candidate.</p>
+                """));
+        when(rankingService.rank(eq("Source"), eq("Target"), eq(List.of("Bridge alias")), any()))
+                .thenReturn(new GeminiRankingService.RankingResult(List.of("Bridge alias"), 1, 5));
+        when(wikipediaClient.getArticleHtmlByTitle(eq("Bridge alias"), any())).thenReturn(new ParsedArticle(
+                article(3, "Bridge"), "<p>The Bridge relies on <a href='./Target'>Target</a> in its design.</p>"));
+
+        var response = service(6, 10, 5, true).findConnection(1, 2);
+
+        assertThat(response.status()).isEqualTo(ConnectionStatus.FOUND);
+        assertThat(response.path()).extracting(item -> item.pageId()).containsExactly(1L, 3L, 2L);
+        assertThat(evidenceStore.get(List.of(1L, 3L, 2L))).containsExactly(
+                new LinkContext(0, "Source", "Bridge", "Source describes Bridge in its introduction."),
+                new LinkContext(1, "Bridge", "Target", "The Bridge relies on Target in its design."));
+        verify(wikipediaClient, never()).getOutgoingLinksByTitles(anyList(), any(WikipediaRequestContext.class));
+        verify(wikipediaClient, never()).getArticleHtmlByTitle(eq("Target"), any());
+    }
+
+    @Test
+    void rejectsNavigationOnlyWithoutCallingGeminiOrLegacySearch() {
+        when(wikipediaClient.getArticleHtmlByTitle(eq("Source"), any())).thenReturn(new ParsedArticle(
+                article(1, "Source"), "<nav><p>Related articles include <a href='/wiki/Target'>Target</a>.</p></nav>"));
+
+        var response = service(6, 10, 5, true).findConnection(1, 2);
+
+        assertThat(response.status()).isEqualTo(ConnectionStatus.NOT_FOUND);
+        verify(rankingService, never()).rank(any(), any(), anyList(), any());
+        verify(wikipediaClient, never()).getOutgoingLinksByTitles(anyList(), any(WikipediaRequestContext.class));
+    }
+
+    @Test
+    void acceptsAProseDirectLinkWithoutRanking() {
+        when(wikipediaClient.getArticleHtmlByTitle(eq("Source"), any())).thenReturn(new ParsedArticle(
+                article(1, "Source"), "<p>Source was influenced by <a href='/wiki/Target'>Target</a> from the start.</p>"));
+
+        var response = service(6, 10, 5, true).findConnection(1, 2);
+
+        assertThat(response.degrees()).isEqualTo(1);
+        assertThat(evidenceStore.get(List.of(1L, 2L))).hasSize(1);
+        verify(rankingService, never()).rank(any(), any(), anyList(), any());
+    }
+
+    @Test
+    void fiveMinuteBudgetAllowsExpansionAfterThreeMinutesAndStopsAtDeadline() {
+        AtomicLong clock = new AtomicLong();
+        when(wikipediaClient.getArticleHtmlByTitle(eq("Source"), any())).thenAnswer(invocation -> {
+            clock.set(Duration.ofMinutes(3).toNanos());
+            return new ParsedArticle(article(1, "Source"),
+                    "<p>Source follows <a href='/wiki/Bridge'>Bridge</a> in its original design.</p>");
+        });
+        when(wikipediaClient.getArticleHtmlByTitle(eq("Bridge"), any())).thenAnswer(invocation -> {
+            clock.set(Duration.ofMinutes(5).toNanos());
+            return new ParsedArticle(article(3, "Bridge"), "<p>Bridge has no outgoing links.</p>");
+        });
+        var service = new AiGuidedConnectionService(wikipediaClient, rankingService, evidenceStore,
+                6, 100, Duration.ofMinutes(5), 0, true, clock::get);
+
+        var result = service.findConnection(1, 2);
+
+        assertThat(result.status()).isEqualTo(ConnectionStatus.LIMIT_REACHED);
+        assertThat(result.limitReason()).isEqualTo(ConnectionLimitReason.TIME_LIMIT);
+        assertThat(result.expandedArticles()).isEqualTo(1);
+        verify(wikipediaClient).getArticleHtmlByTitle(eq("Bridge"), any());
+    }
+
     private AiGuidedConnectionService service(int depth, int expanded, int geminiCalls) {
-        return new AiGuidedConnectionService(wikipediaClient, rankingService, depth, expanded,
-                Duration.ofSeconds(30), geminiCalls, System::nanoTime);
+        return service(depth, expanded, geminiCalls, false);
+    }
+
+    private AiGuidedConnectionService service(int depth, int expanded, int geminiCalls, boolean proseLinks) {
+        return new AiGuidedConnectionService(wikipediaClient, rankingService, evidenceStore, depth, expanded,
+                Duration.ofSeconds(30), geminiCalls, proseLinks, System::nanoTime);
     }
 
     private CanonicalArticle article(long id, String title) {

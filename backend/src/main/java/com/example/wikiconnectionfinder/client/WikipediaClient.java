@@ -64,11 +64,75 @@ public class WikipediaClient {
                 .map(page -> new ArticleSummary(
                         page.path("pageid").asLong(),
                         page.path("title").asText(),
-                        page.path("pageprops").has("wikibase-shortdesc")
-                                ? page.path("pageprops").path("wikibase-shortdesc").asText()
-                                : null,
+                        shortDescription(page),
                         page.path("fullurl").asText()))
                 .toList();
+    }
+
+    public Map<Long, String> getArticleDescriptions(List<Long> pageIds) {
+        if (pageIds.isEmpty()) return Map.of();
+        JsonNode response = execute(() -> restClient.get().uri(uri -> uri
+                .queryParam("action", "query")
+                .queryParam("format", "json")
+                .queryParam("formatversion", "2")
+                .queryParam("pageids", join(pageIds))
+                .queryParam("prop", "pageprops")
+                .queryParam("ppprop", "wikibase-shortdesc")
+                .build()).retrieve().body(JsonNode.class));
+        Map<Long, String> descriptions = new HashMap<>();
+        for (JsonNode page : response.path("query").path("pages")) {
+            String description = shortDescription(page);
+            if (page.has("pageid") && description != null) {
+                descriptions.put(page.path("pageid").asLong(), description);
+            }
+        }
+        return descriptions;
+    }
+
+    public String getArticleHtml(long pageId) {
+        JsonNode response = execute(() -> restClient.get().uri(uri -> uri
+                .queryParam("action", "parse")
+                .queryParam("format", "json")
+                .queryParam("formatversion", "2")
+                .queryParam("pageid", pageId)
+                .queryParam("prop", "text")
+                .build()).retrieve().body(JsonNode.class));
+        return response.path("parse").path("text").asText("");
+    }
+
+    public ParsedArticle getArticleHtmlByTitle(String title, WikipediaRequestContext context) {
+        for (int attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES && !context.deadlineExceeded(); attempt++) {
+            try {
+                JsonNode response = execute(() -> restClient.get().uri(uri -> uri
+                        .queryParam("action", "parse")
+                        .queryParam("format", "json")
+                        .queryParam("formatversion", "2")
+                        .queryParam("page", "{title}")
+                        .queryParam("redirects", "1")
+                        .queryParam("prop", "text")
+                        .build(Map.of("title", title))).retrieve().body(JsonNode.class), context, false, true);
+                if (response.has("error")) return null;
+
+                JsonNode parsed = response.path("parse");
+                long pageId = parsed.path("pageid").asLong();
+                String canonicalTitle = parsed.path("title").asText("");
+                if (pageId < 1 || canonicalTitle.isBlank() || !parsed.path("text").isTextual()) {
+                    throw new WikipediaUpstreamException("Wikipedia returned invalid article HTML");
+                }
+                return new ParsedArticle(new CanonicalArticle(pageId, canonicalTitle), parsed.path("text").asText());
+            } catch (WikipediaUpstreamException exception) {
+                RestClientResponseException upstream = responseException(exception);
+                if (upstream == null || upstream.getStatusCode() != HttpStatus.TOO_MANY_REQUESTS) throw exception;
+                if (attempt == MAX_RATE_LIMIT_RETRIES) throw new WikipediaRateLimitException(upstream);
+                if (!waitBeforeRetry(upstream, context, attempt + 1)) return null;
+            }
+        }
+        return null;
+    }
+
+    private String shortDescription(JsonNode page) {
+        String description = page.path("pageprops").path("wikibase-shortdesc").asText(null);
+        return description == null || description.isBlank() ? null : description;
     }
 
     public ArticleLinksResponse getOutgoingLinks(long pageId) {
@@ -443,7 +507,7 @@ public class WikipediaClient {
             return false;
         }
         long delayMillis = retryDelayMillis(exception);
-        log.debug("Retrying Wikipedia title resolution after HTTP 429: retry={}, delayMs={}",
+        log.debug("Retrying Wikipedia request after HTTP 429: retry={}, delayMs={}",
                 retryNumber, delayMillis);
         try {
             Thread.sleep(delayMillis);
@@ -491,6 +555,11 @@ public class WikipediaClient {
     }
 
     private JsonNode execute(ResponseSupplier supplier, WikipediaRequestContext context, boolean titleResolution) {
+        return execute(supplier, context, titleResolution, false);
+    }
+
+    private JsonNode execute(ResponseSupplier supplier, WikipediaRequestContext context, boolean titleResolution,
+            boolean allowMissingTitle) {
         try {
             if (context != null) {
                 context.recordRequest(titleResolution);
@@ -501,6 +570,9 @@ public class WikipediaClient {
                 throw new WikipediaUpstreamException("Wikipedia returned an empty response");
             }
             if (response.has("error")) {
+                if (allowMissingTitle && "missingtitle".equals(response.path("error").path("code").asText())) {
+                    return response;
+                }
                 log.error("Wikipedia API error: code={}, info={}",
                         response.path("error").path("code").asText("unknown"),
                         response.path("error").path("info").asText("unavailable"));

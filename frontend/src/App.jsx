@@ -1,0 +1,80 @@
+import React, { useCallback, useEffect, useRef } from 'react';
+import { preloadExampleArticles } from './api/exampleArticles.js';
+import { ConnectionForm } from './components/ConnectionForm.jsx';
+import { ConnectionScreen } from './components/ConnectionScreen.jsx';
+import { Icon } from './components/Icon.jsx';
+import { Constellation } from './components/Constellation.jsx';
+import { examplePairs } from './data/examplePairs.js';
+import { useConnectionSearch } from './hooks/useConnectionSearch.js';
+
+const SEARCH_ENTRY = 'wikiLinkSearch';
+
+export default function App() {
+  const { search, start, cancel } = useConnectionSearch();
+  const submitButton = useRef(null);
+  const restoreFocus = useRef(false);
+  const searchIsOpen = useRef(false);
+
+  const goHome = useCallback(() => {
+    searchIsOpen.current = false;
+    restoreFocus.current = true;
+    cancel();
+  }, [cancel]);
+
+  useEffect(() => {
+    void preloadExampleArticles();
+    function clearInactiveSearchEntry() {
+      if (window.history.state?.[SEARCH_ENTRY]) {
+        window.history.replaceState({ ...window.history.state, [SEARCH_ENTRY]: false }, '');
+      }
+    }
+    function onPopState() {
+      if (searchIsOpen.current) goHome();
+      clearInactiveSearchEntry();
+    }
+    clearInactiveSearchEntry();
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [goHome]);
+
+  useEffect(() => {
+    if (!search && restoreFocus.current) {
+      restoreFocus.current = false;
+      submitButton.current?.focus();
+    }
+  }, [search]);
+
+  function returnToSearch() {
+    goHome();
+    if (window.history.state?.[SEARCH_ENTRY]) window.history.back();
+  }
+
+  function startSearch(source, destination) {
+    if (!searchIsOpen.current) {
+      window.history.pushState({ ...window.history.state, [SEARCH_ENTRY]: true }, '');
+      searchIsOpen.current = true;
+    }
+    void start(source, destination);
+  }
+
+  return (
+    <div className={search?.stage === 'result' ? 'site results-site' : 'site'}>
+      <header className="masthead">
+        <div className="brand">
+          <span className="brand-mark"><Icon name="link" /></span>
+          WikiLink<span className="brand-dot">.</span>
+        </div>
+      </header>
+      <main className="hero" hidden={Boolean(search)}>
+        <div className="intro">
+          <h1>Connect the <em>dots.</em></h1>
+          <p>Two topics. One unexpected connection.</p>
+        </div>
+        <ConnectionForm pairs={examplePairs} submitRef={submitButton} onSearch={startSearch} />
+      </main>
+      {search ? (
+        <ConnectionScreen {...search} onBack={returnToSearch} />
+      ) : <Constellation />}
+    </div>
+  );
+}
