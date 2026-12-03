@@ -131,8 +131,30 @@
 @keyframes radar-title-blink { 50% { opacity: .72; } }
 @keyframes radar-scan { to { transform: rotate(1turn); } }
 
+@keyframes radar-mobile-scan {
+  from { transform: translateZ(0) rotate(0turn); }
+  to { transform: translateZ(0) rotate(1turn); }
+}
+
 @media (hover: none) and (pointer: coarse) {
-  .radar-face { box-shadow: 0 0 12px var(--radar-outer-shadow); }
+  .radar-face {
+    /* The sweep rounds its own surface so it can rotate independently on touch devices. */
+    overflow: visible;
+    box-shadow: 0 0 12px var(--radar-outer-shadow);
+  }
+  .radar-sweep {
+    border-radius: 50%;
+    animation-name: radar-mobile-scan;
+  }
+  .radar-sweep::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    bottom: 50%;
+    left: 50%;
+    width: 1px;
+    background: linear-gradient(var(--radar-sweep-bright), transparent);
+  }
   .radar-idle-dot {
     box-shadow: none;
     animation: none;
