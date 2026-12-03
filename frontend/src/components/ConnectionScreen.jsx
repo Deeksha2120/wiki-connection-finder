@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { ExplorationRadar } from './ExplorationRadar.jsx';
 import { RouteExplorer } from './RouteExplorer.jsx';
 import '../styles/connection.css';
@@ -12,12 +12,24 @@ const limitMessages = {
 
 export function ConnectionScreen({
   stage, source, destination, result, error, explanations, explanationStatus, onBack, explored, startedAt, radarCapacity,
+  timings,
 }) {
   const heading = useRef(null);
   const loading = stage === 'loading';
   const found = result?.status === 'FOUND';
   const limited = result?.status === 'LIMIT_REACHED';
   useEffect(() => { heading.current?.focus(); }, [stage]);
+
+  const renderedPhase = loading ? (explored.length > 0 ? 'first_topic' : null) : 'result';
+  useLayoutEffect(() => {
+    if (!timings || !renderedPhase) return;
+    timings.mark(`${renderedPhase}_committed`);
+    // The second callback gives the committed UI a frame in which to paint.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => timings.mark(`${renderedPhase}_paint_estimate`));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [timings, renderedPhase]);
 
   let title = <>No connection <em>found.</em></>;
   let subtitle = 'No path was found between these articles.';

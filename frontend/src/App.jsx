@@ -50,13 +50,13 @@ export default function App() {
     if (window.history.state?.[SEARCH_ENTRY]) window.history.back();
   }
 
-  function startSearch(source, destination, searchType) {
+  const startSearch = useCallback((source, destination, searchType) => {
     if (!searchIsOpen.current) {
       window.history.pushState({ ...window.history.state, [SEARCH_ENTRY]: true }, '');
       searchIsOpen.current = true;
     }
     void start(source, destination, searchType);
-  }
+  }, [start]);
 
   return (
     <div className={search?.stage === 'result' ? 'site results-site' : 'site'}>

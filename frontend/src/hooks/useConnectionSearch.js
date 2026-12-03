@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { analytics } from '../analytics.js';
+import { createSearchTimings } from '../searchTimings.js';
 import { explainConnection, findConnection } from '../api/connections.js';
 import { searchArticles } from '../api/searchArticles.js';
 import { getExampleArticle, preloadExampleArticles } from '../api/exampleArticles.js';
@@ -38,23 +39,27 @@ export function useConnectionSearch() {
     setSearch(null);
   }, []);
 
-  async function start(source, destination, searchType) {
+  const start = useCallback(async (source, destination, searchType) => {
     cancelRequest(activeRequest.current);
     const controller = new AbortController();
     const finishAnalytics = analytics.beginSearch(searchType);
     activeRequest.current = { controller, finishAnalytics };
     const { signal } = controller;
     const endpoints = { source: source.text, destination: destination.text };
+    const timings = createSearchTimings();
     setSearch({
       ...endpoints, stage: 'loading', explored: [], startedAt: performance.now(), radarCapacity: RECENT_ARTICLE_COUNT,
+      timings,
     });
 
     let result;
     try {
       const [from, to] = await Promise.all([resolveArticle(source, signal), resolveArticle(destination, signal)]);
       if (signal.aborted) return;
+      timings?.mark('request_started');
       result = await findConnection(from.pageId, to.pageId, signal, article => {
         if (signal.aborted) return;
+        timings?.mark('first_topic_received');
         setSearch(current => current?.stage === 'loading' ? ({
           ...current,
           explored: [...current.explored, article].slice(-RECENT_ARTICLE_COUNT),
@@ -63,16 +68,19 @@ export function useConnectionSearch() {
     } catch (error) {
       if (!signal.aborted) {
         finishAnalytics('failed');
+        timings?.mark('request_failed');
         controller.abort();
-        setSearch({ ...endpoints, stage: 'result', error: error.message });
+        timings?.mark('result_ready');
+        setSearch({ ...endpoints, stage: 'result', error: error.message, timings });
       }
       return;
     }
     if (signal.aborted) return;
+    timings?.mark('result_ready');
     finishAnalytics('completed', result);
 
     const hasEdges = result.status === 'FOUND' && result.path.length > 1;
-    const screen = { ...endpoints, stage: 'result', result };
+    const screen = { ...endpoints, stage: 'result', result, timings };
     setSearch({ ...screen, explanations: [], explanationStatus: hasEdges ? 'loading' : 'ready' });
     if (!hasEdges) return;
 
@@ -82,7 +90,7 @@ export function useConnectionSearch() {
     } catch {
       if (!signal.aborted) setSearch({ ...screen, explanations: [], explanationStatus: 'error' });
     }
-  }
+  }, []);
 
   return { search, start, cancel };
 }

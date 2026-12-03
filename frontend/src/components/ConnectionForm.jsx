@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { memo, useState } from 'react';
 import { analytics } from '../analytics.js';
 import { getExampleArticle } from '../api/exampleArticles.js';
 import { ArticleInput } from './ArticleInput.jsx';
@@ -9,7 +9,7 @@ function articleField(text = '', article = null) {
   return { text, article };
 }
 
-export function ConnectionForm({ pairs = [], onSearch, submitRef }) {
+export const ConnectionForm = memo(function ConnectionForm({ pairs = [], onSearch, submitRef }) {
   const [source, setSource] = useState(() => articleField());
   const [destination, setDestination] = useState(() => articleField());
   const [feedback, setFeedback] = useState('');
@@ -77,4 +77,4 @@ export function ConnectionForm({ pairs = [], onSearch, submitRef }) {
       )}
     </div>
   );
-}
+});

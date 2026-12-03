@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 
 function randomPosition(slot, outer) {
   const angle = (35 + Math.random() * 10) * Math.PI / 180;
@@ -28,7 +28,7 @@ function IdleBlip({ slot }) {
   );
 }
 
-function ExploredTopic({ article, capacity, latest }) {
+const ExploredTopic = memo(function ExploredTopic({ article, capacity, latest }) {
   const index = article.expandedArticles - 1;
   const slot = index % capacity;
   const rotation = Math.floor(index / capacity);
@@ -41,9 +41,9 @@ function ExploredTopic({ article, capacity, latest }) {
       <span className="radar-title">{article.title}</span>
     </li>
   );
-}
+});
 
-export function ExplorationRadar({ explored, startedAt, capacity }) {
+const ElapsedTime = memo(function ElapsedTime({ startedAt }) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     const update = () => setElapsed(Math.floor((performance.now() - startedAt) / 1000));
@@ -52,9 +52,13 @@ export function ExplorationRadar({ explored, startedAt, capacity }) {
     return () => window.clearInterval(timer);
   }, [startedAt]);
 
+  const elapsedLabel = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
+  return <span aria-label={`Elapsed time ${elapsedLabel}`}>{elapsedLabel}</span>;
+});
+
+export function ExplorationRadar({ explored, startedAt, capacity }) {
   const latest = explored.at(-1);
   const expanded = latest?.expandedArticles ?? 0;
-  const elapsedLabel = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
   return (
     <div>
       <div className="radar">
@@ -76,7 +80,7 @@ export function ExplorationRadar({ explored, startedAt, capacity }) {
       </div>
       <div className="radar-progress">
         <span>{expanded} {expanded === 1 ? 'article' : 'articles'} explored</span>
-        <span aria-label={`Elapsed time ${elapsedLabel}`}>{elapsedLabel}</span>
+        <ElapsedTime startedAt={startedAt} />
       </div>
     </div>
   );
