@@ -26,6 +26,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withBadGateway;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withBadRequest;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 @ExtendWith(OutputCaptureExtension.class)
@@ -137,9 +138,29 @@ class GeminiClientTest {
                 .isInstanceOf(GeminiUpstreamException.class)
                 .hasMessage("Gemini request failed")
                 .hasNoCause();
-        assertThat(output.getAll()).contains("status=502")
+        assertThat(output.getAll()).contains("status=502, reason=UNKNOWN")
                 .doesNotContain("secret-key", "synthetic-header-marker", "synthetic-body-marker",
                         "private.invalid", "synthetic-url-marker");
+    }
+
+    @Test
+    void logsOnlyTheSanitizedCategoryForLocationErrors(CapturedOutput output) {
+        server.expect(method(HttpMethod.POST)).andRespond(withBadRequest()
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("""
+                        {"error": {"status": "FAILED_PRECONDITION",
+                          "message": "User location is not supported for the API use. synthetic-body-marker",
+                          "details": [{"reason": "SYNTHETIC_PRIVATE_REASON"}]}}
+                        """));
+
+        var client = new GeminiClient(restClient, explanationRestClient, new ObjectMapper(), "test-key");
+        assertThatThrownBy(() -> client.rank("gemini-test", "Source", "Target", List.of("A"), 20))
+                .isInstanceOf(GeminiUpstreamException.class)
+                .hasMessage("Gemini request failed")
+                .hasNoCause();
+        assertThat(output.getAll()).contains("status=400, reason=LOCATION_UNSUPPORTED")
+                .doesNotContain("User location is not supported", "synthetic-body-marker", "SYNTHETIC_PRIVATE_REASON");
+        server.verify();
     }
 
     @Test

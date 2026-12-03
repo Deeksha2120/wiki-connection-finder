@@ -1,5 +1,6 @@
 package com.example.wikiconnectionfinder.client;
 
+import java.io.IOException;
 import java.net.http.HttpTimeoutException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -150,7 +151,8 @@ public class GeminiClient {
             throw exception;
         } catch (RestClientResponseException exception) {
             int upstreamStatus = exception.getStatusCode().value();
-            log.warn("Gemini HTTP request failed: status={}", upstreamStatus);
+            log.warn("Gemini HTTP request failed: status={}, reason={}", upstreamStatus,
+                    upstreamErrorReason(exception));
             HttpStatus status = upstreamStatus == 429
                     || exception.getStatusCode().is5xxServerError()
                     ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.BAD_GATEWAY;
@@ -166,6 +168,44 @@ public class GeminiClient {
         } catch (IllegalArgumentException exception) {
             log.warn("Gemini request could not be constructed");
             throw new GeminiUpstreamException("Gemini request failed", HttpStatus.SERVICE_UNAVAILABLE);
+        }
+    }
+
+    private String upstreamErrorReason(RestClientResponseException exception) {
+        try {
+            JsonNode response = objectMapper.readTree(exception.getResponseBodyAsByteArray());
+            if (response == null) return "UNKNOWN";
+
+            JsonNode error = response.path("error");
+            for (JsonNode detail : error.path("details")) {
+                switch (detail.path("reason").asText("")) {
+                    case "API_KEY_INVALID": return "API_KEY_INVALID";
+                    case "API_KEY_SERVICE_BLOCKED": return "API_KEY_SERVICE_BLOCKED";
+                    case "FREE_TIER_VERIFICATION_REQUIRED": return "FREE_TIER_VERIFICATION_REQUIRED";
+                    default: break;
+                }
+            }
+
+            // Upstream text is untrusted. Only log fixed categories.
+            return switch (error.path("status").asText("")) {
+                case "FAILED_PRECONDITION" -> {
+                    String message = error.path("message").asText("");
+                    if (message.startsWith("User location is not supported")) yield "LOCATION_UNSUPPORTED";
+                    if (message.startsWith("Gemini API free tier is not available in your country")) {
+                        yield "FREE_TIER_LOCATION_UNSUPPORTED";
+                    }
+                    yield "FAILED_PRECONDITION";
+                }
+                case "INVALID_ARGUMENT" -> "INVALID_ARGUMENT";
+                case "RESOURCE_EXHAUSTED" -> "RESOURCE_EXHAUSTED";
+                case "PERMISSION_DENIED" -> "PERMISSION_DENIED";
+                case "UNAUTHENTICATED" -> "UNAUTHENTICATED";
+                case "NOT_FOUND" -> "NOT_FOUND";
+                case "UNAVAILABLE" -> "UNAVAILABLE";
+                default -> "UNKNOWN";
+            };
+        } catch (IOException exceptionReadingBody) {
+            return "UNKNOWN";
         }
     }
 
