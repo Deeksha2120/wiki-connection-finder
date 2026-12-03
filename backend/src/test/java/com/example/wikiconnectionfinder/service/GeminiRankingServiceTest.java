@@ -1,9 +1,11 @@
 package com.example.wikiconnectionfinder.service;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.example.wikiconnectionfinder.client.GeminiClient;
 import com.example.wikiconnectionfinder.client.GeminiRankingResult;
@@ -18,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -58,7 +61,8 @@ class GeminiRankingServiceTest {
                 .thenThrow(upstream(status)).thenReturn(new GeminiRankingResult(List.of(0), 20));
         when(client.rank("backup", "Source", "Target", List.of("A"), 20))
                 .thenReturn(new GeminiRankingResult(List.of(0), 30));
-        var service = new GeminiRankingService(client, "primary,backup", "hydrogen,flash", 15, 5, clock);
+        var service = new GeminiRankingService(client, "primary,backup", "hydrogen,flash", 15, 5, clock,
+                disabledCache());
         var session = new GeminiRankingService.Session(4, () -> false);
 
         assertThat(service.rank("Source", "Target", List.of("A"), session).geminiCallCount()).isEqualTo(2);
@@ -92,6 +96,62 @@ class GeminiRankingServiceTest {
                 .hasMessage("No Gemini ranking model is available");
         verify(client).rank("primary", "Source", "Target", List.of("A"), 20);
         verify(client).rank("backup", "Source", "Target", List.of("A"), 20);
+    }
+
+    @Test
+    void reusesValidatedRankingWithoutSpendingAnotherCall() {
+        GeminiClient client = mock(GeminiClient.class);
+        List<String> candidates = List.of("A", "B");
+        when(client.rank("primary", "Source", "Target", candidates, 20))
+                .thenReturn(new GeminiRankingResult(List.of(1, 5, 0), 15));
+        var service = service(client, 1, new GeminiRankingCache(2, Duration.ofHours(24), System::nanoTime));
+
+        assertThat(service.rank("Source", "Target", candidates).geminiCallCount()).isEqualTo(1);
+        var freshSession = new GeminiRankingService.Session(0, () -> false);
+        var cached = service.rank("Source", "Target", candidates, freshSession);
+
+        assertThat(cached.titles()).containsExactly("B", "A");
+        assertThat(cached.geminiCallCount()).isZero();
+        assertThat(cached.geminiLatencyMs()).isZero();
+        assertThat(freshSession.cacheHits()).isEqualTo(1);
+        verify(client).rank(anyString(), anyString(), anyString(), anyList(), anyInt());
+    }
+
+    @Test
+    void cacheMissesForDifferentTitlesOrCandidateOrderAndExpiresAfterTtl() {
+        GeminiClient client = mock(GeminiClient.class);
+        when(client.rank(anyString(), anyString(), anyString(), anyList(), anyInt()))
+                .thenReturn(new GeminiRankingResult(List.of(0), 10));
+        AtomicLong now = new AtomicLong();
+        Duration ttl = Duration.ofHours(24);
+        var service = service(client, 15, new GeminiRankingCache(5, ttl, now::get));
+        List<String> candidates = List.of("A", "B");
+
+        assertThat(service.rank("Source", "Target", candidates).geminiCallCount()).isEqualTo(1);
+        assertThat(service.rank("Other source", "Target", candidates).geminiCallCount()).isEqualTo(1);
+        assertThat(service.rank("Source", "Other target", candidates).geminiCallCount()).isEqualTo(1);
+        assertThat(service.rank("Source", "Target", List.of("B", "A")).titles()).containsExactly("B");
+        assertThat(service.rank("Source", "Target", candidates).geminiCallCount()).isZero();
+
+        now.set(ttl.toNanos());
+        assertThat(service.rank("Source", "Target", candidates).geminiCallCount()).isEqualTo(1);
+    }
+
+    @Test
+    void skipsCachingInvalidRankingsAndEvictsLeastRecentlyUsedEntry() {
+        GeminiClient client = mock(GeminiClient.class);
+        List<String> candidates = List.of("A");
+        when(client.rank("primary", "Source", "Target", candidates, 20))
+                .thenReturn(new GeminiRankingResult(List.of(99), 10), new GeminiRankingResult(List.of(0), 10));
+        when(client.rank("primary", "Other source", "Target", candidates, 20))
+                .thenReturn(new GeminiRankingResult(List.of(0), 10));
+        var service = service(client, 15, new GeminiRankingCache(1, Duration.ofHours(24), System::nanoTime));
+
+        assertThat(service.rank("Source", "Target", candidates).titles()).isEmpty();
+        assertThat(service.rank("Source", "Target", candidates).geminiCallCount()).isEqualTo(1);
+        service.rank("Other source", "Target", candidates);
+        assertThat(service.rank("Source", "Target", candidates).geminiCallCount()).isEqualTo(1);
+        verify(client, times(3)).rank("primary", "Source", "Target", candidates, 20);
     }
 
     private void assertBackupSkipped(AtomicBoolean expired, int budget) {
@@ -128,13 +188,21 @@ class GeminiRankingServiceTest {
     }
 
     private GeminiRankingService service(GeminiClient client, int rankingLimit) {
-        return new GeminiRankingService(client, "primary,backup", "hydrogen,flash", rankingLimit, 5);
+        return service(client, rankingLimit, disabledCache());
+    }
+
+    private GeminiRankingService service(GeminiClient client, int rankingLimit, GeminiRankingCache cache) {
+        return new GeminiRankingService(client, "primary,backup", "hydrogen,flash", rankingLimit, 5, cache);
+    }
+
+    private GeminiRankingCache disabledCache() {
+        return new GeminiRankingCache(0, Duration.ofHours(24), System::nanoTime);
     }
 
     @Test
     void usesSharedFallbackAfterPrimaryTimeoutWhenRankingModelStillHasQuota() {
         GeminiClient client = mock(GeminiClient.class);
-        var service = new GeminiRankingService(client, "lite", "flash,lite", 15, 5);
+        var service = new GeminiRankingService(client, "lite", "flash,lite", 15, 5, disabledCache());
         var candidates = List.of("A");
         when(client.rank("lite", "Source", "Target", candidates, 20))
                 .thenReturn(new GeminiRankingResult(List.of(0), 10));

@@ -225,6 +225,8 @@ class AiGuidedConnectionServiceTest {
             clock.set(Duration.ofMinutes(5).toNanos());
             return new ParsedArticle(article(3, "Bridge"), "<p>Bridge has no outgoing links.</p>");
         });
+        when(rankingService.rank(eq("Source"), eq("Target"), eq(List.of("Bridge")), any()))
+                .thenReturn(new GeminiRankingService.RankingResult(List.of(), 0, 0));
         var service = new AiGuidedConnectionService(wikipediaClient, rankingService, evidenceStore, proseLinkCache,
                 6, 100, Duration.ofMinutes(5), 0, true, clock::get);
 

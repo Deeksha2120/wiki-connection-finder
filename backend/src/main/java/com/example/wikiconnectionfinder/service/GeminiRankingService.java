@@ -29,8 +29,10 @@ public class GeminiRankingService {
     private static final Logger log = LoggerFactory.getLogger(GeminiRankingService.class);
     private static final int MAX_RESULTS = 20;
     private static final long MINUTE_MS = 60_000;
+    private static final RankingResult EMPTY_RANKING = new RankingResult(List.of(), 0, 0);
 
     private final GeminiClient geminiClient;
+    private final GeminiRankingCache rankingCache;
     private final List<ModelState> models;
     private final List<ModelState> explanationModels;
     private final int requestsPerMinute;
@@ -41,13 +43,16 @@ public class GeminiRankingService {
     public GeminiRankingService(GeminiClient geminiClient, @Value("${gemini.models}") String models,
             @Value("${gemini.explanation-models}") String explanationModels,
             @Value("${gemini.requests-per-minute-per-model:15}") int requestsPerMinute,
-            @Value("${gemini.explanation-requests-per-minute-per-model:5}") int explanationRequestsPerMinute) {
-        this(geminiClient, models, explanationModels, requestsPerMinute, explanationRequestsPerMinute, Clock.systemUTC());
+            @Value("${gemini.explanation-requests-per-minute-per-model:5}") int explanationRequestsPerMinute,
+            GeminiRankingCache rankingCache) {
+        this(geminiClient, models, explanationModels, requestsPerMinute, explanationRequestsPerMinute, Clock.systemUTC(),
+                rankingCache);
     }
 
     GeminiRankingService(GeminiClient geminiClient, String models, String explanationModels,
-            int requestsPerMinute, int explanationRequestsPerMinute, Clock clock) {
+            int requestsPerMinute, int explanationRequestsPerMinute, Clock clock, GeminiRankingCache rankingCache) {
         this.geminiClient = geminiClient;
+        this.rankingCache = rankingCache;
         Map<String, ModelState> modelStates = new HashMap<>();
         this.models = modelList(models, modelStates);
         this.explanationModels = modelList(explanationModels, modelStates);
@@ -70,9 +75,17 @@ public class GeminiRankingService {
     }
 
     RankingResult rank(String currentTitle, String targetTitle, List<String> candidates, Session session) {
-        if (candidates.isEmpty()) {
-            return new RankingResult(List.of(), 0, 0);
+        if (candidates.isEmpty() || session.deadlineExceeded.getAsBoolean()) {
+            return EMPTY_RANKING;
         }
+        var cacheKey = GeminiRankingCache.key(currentTitle, targetTitle, candidates);
+        List<String> cached = rankingCache.get(cacheKey);
+        if (cached != null) {
+            session.cacheHits++;
+            return new RankingResult(cached, 0, 0);
+        }
+        if (!session.canAttempt()) return EMPTY_RANKING;
+
         int initialAttempts = session.attempts;
         long initialLatency = session.latencyMs;
         GeminiUpstreamException lastFailure = null;
@@ -90,7 +103,9 @@ public class GeminiRankingService {
                         candidates, MAX_RESULTS);
                 session.preferred = model;
                 session.latencyMs += result.latencyMs();
-                return new RankingResult(validate(result, candidates), session.attempts - initialAttempts,
+                List<String> titles = validate(result, candidates);
+                rankingCache.put(cacheKey, titles);
+                return new RankingResult(titles, session.attempts - initialAttempts,
                         session.latencyMs - initialLatency);
             } catch (GeminiUpstreamException failure) {
                 session.latencyMs += (System.nanoTime() - startedAt) / 1_000_000;
@@ -198,6 +213,7 @@ public class GeminiRankingService {
         private final BooleanSupplier deadlineExceeded;
         private ModelState preferred;
         private int attempts;
+        private int cacheHits;
         private long latencyMs;
 
         Session(int maxAttempts, BooleanSupplier deadlineExceeded) {
@@ -205,12 +221,16 @@ public class GeminiRankingService {
             this.deadlineExceeded = deadlineExceeded;
         }
 
-        boolean canAttempt() {
+        private boolean canAttempt() {
             return attempts < maxAttempts && !deadlineExceeded.getAsBoolean();
         }
 
         int attempts() {
             return attempts;
+        }
+
+        int cacheHits() {
+            return cacheHits;
         }
 
         long latencyMs() {

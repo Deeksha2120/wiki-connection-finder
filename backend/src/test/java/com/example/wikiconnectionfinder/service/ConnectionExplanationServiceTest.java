@@ -1,5 +1,6 @@
 package com.example.wikiconnectionfinder.service;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
@@ -29,7 +30,8 @@ class ConnectionExplanationServiceTest {
     private final GeminiClient gemini = mock(GeminiClient.class);
     private final ConnectionEvidenceStore evidenceStore = new ConnectionEvidenceStore();
     private final ConnectionExplanationService service = new ConnectionExplanationService(wiki,
-            new GeminiRankingService(gemini, "ranking", "primary,backup,third", 15, 5), evidenceStore, 6);
+            new GeminiRankingService(gemini, "ranking", "primary,backup,third", 15, 5,
+                    new GeminiRankingCache(0, Duration.ofHours(24))), evidenceStore, 6);
 
     @Test
     void reusesEvidenceFromProseSearchWithoutFetchingWikipediaAgain() {

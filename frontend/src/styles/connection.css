@@ -57,6 +57,7 @@
   background: conic-gradient(from -55deg, transparent 0deg, var(--radar-sweep-soft) 14deg, var(--radar-sweep-bright) 54deg, transparent 55deg);
   animation: radar-scan 2.55s linear infinite;
 }
+.radar-mobile-sweep { display: none; }
 .radar-crosshair {
   background: linear-gradient(90deg, transparent 49.7%, var(--radar-grid) 50%, transparent 50.3%),
     linear-gradient(transparent 49.7%, var(--radar-grid) 50%, transparent 50.3%);
@@ -131,36 +132,21 @@
 @keyframes radar-title-blink { 50% { opacity: .72; } }
 @keyframes radar-scan { to { transform: rotate(1turn); } }
 
-@keyframes radar-mobile-scan {
-  from { transform: translateZ(0) rotate(0turn); }
-  to { transform: translateZ(0) rotate(1turn); }
-}
-
 @media (hover: none) and (pointer: coarse) {
-  .radar-face {
-    /* The sweep rounds its own surface so it can rotate independently on touch devices. */
-    overflow: visible;
-    box-shadow: 0 0 12px var(--radar-outer-shadow);
-  }
-  .radar-sweep {
-    border-radius: 50%;
-    animation-name: radar-mobile-scan;
-  }
-  .radar-sweep::after {
-    content: "";
-    position: absolute;
-    top: 2px;
-    bottom: 50%;
-    left: 50%;
-    width: 1px;
-    background: linear-gradient(var(--radar-sweep-bright), transparent);
-  }
+  .radar-face { box-shadow: 0 0 12px var(--radar-outer-shadow); }
+  .radar-sweep { display: none; }
   .radar-idle-dot {
     box-shadow: none;
     animation: none;
   }
   .radar-title, .radar-topic[data-latest="false"] .radar-dot { animation: none; }
   .radar-topic[data-latest="true"] .radar-dot { box-shadow: 0 0 6px var(--radar-blip-glow); }
+}
+
+@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  .radar-mobile-sweep { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+  .radar-mobile-sweep path { fill: var(--radar-sweep-soft); }
+  .radar-mobile-sweep line { stroke: var(--radar-sweep-bright); stroke-width: .8; }
 }
 
 .result-flow {

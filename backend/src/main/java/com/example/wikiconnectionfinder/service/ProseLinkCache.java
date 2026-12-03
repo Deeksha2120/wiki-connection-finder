@@ -25,7 +25,7 @@ class ProseLinkCache {
 
     @Autowired
     ProseLinkCache(@Value("${connection-search.ai-guided.prose-cache.max-articles:256}") int maxArticles,
-            @Value("${connection-search.ai-guided.prose-cache.ttl:30m}") Duration ttl) {
+            @Value("${connection-search.ai-guided.prose-cache.ttl:24h}") Duration ttl) {
         this(maxArticles, ttl, System::nanoTime);
     }
 

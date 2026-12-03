@@ -64,6 +64,14 @@ export function ExplorationRadar({ explored, startedAt, capacity }) {
       <div className="radar">
         <div className="radar-face" aria-hidden="true">
           <div className="radar-sweep" />
+          <svg className="radar-mobile-sweep" viewBox="0 0 100 100" focusable="false">
+            <g>
+              <path d="M50 50 L22 12 A47 47 0 0 1 50 3 Z" />
+              <line x1="50" y1="50" x2="50" y2="3" />
+              <animateTransform attributeName="transform" type="rotate" from="0 50 50"
+                to="360 50 50" dur="2.55s" repeatCount="indefinite" />
+            </g>
+          </svg>
           <div className="radar-crosshair" />
           {explored.length === 0 && Array.from({ length: capacity }, (_, slot) => (
             <IdleBlip key={slot} slot={slot} />

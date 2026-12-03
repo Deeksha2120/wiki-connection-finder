@@ -111,12 +111,12 @@ public class AiGuidedConnectionService {
                             + "wikipediaRequestMs={}, htmlRequests={}, htmlFetchMs={}, proseExtractionMs={}, "
                             + "proseCacheHits={}, proseCacheMisses={}, "
                             + "wikipedia429s={}, wikipediaRetries={}, wikipediaRetryWaitMs={}, "
-                            + "geminiCalls={}, geminiLatencyMs={}, expandedArticles={}",
+                            + "geminiCalls={}, geminiCacheHits={}, geminiLatencyMs={}, expandedArticles={}",
                     outcome, proseLinks, elapsedMs, context.totalRequests(), context.requestMillis(),
                     context.htmlRequests(), context.htmlFetchMillis(), metrics.proseExtractionNanos / 1_000_000,
                     metrics.proseCacheHits, metrics.proseCacheMisses,
                     context.rateLimitResponses(), context.retries(), context.retryWaitMillis(), rankingSession.attempts(),
-                    rankingSession.latencyMs(), metrics.expandedArticles);
+                    rankingSession.cacheHits(), rankingSession.latencyMs(), metrics.expandedArticles);
         }
     }
 
@@ -202,7 +202,7 @@ public class AiGuidedConnectionService {
             }
 
             List<String> ranked = List.of();
-            if (!candidates.isEmpty() && rankingSession.canAttempt()) {
+            if (!candidates.isEmpty()) {
                 try {
                     GeminiRankingService.RankingResult ranking = geminiRankingService.rank(
                             currentArticle.title(), target.title(), candidates, rankingSession);
