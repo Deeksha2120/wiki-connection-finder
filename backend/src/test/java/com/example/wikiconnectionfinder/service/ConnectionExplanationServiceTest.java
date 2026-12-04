@@ -45,6 +45,41 @@ class ConnectionExplanationServiceTest {
     }
 
     @Test
+    void reusesAnEdgeAtADifferentPathPositionAndOnlySendsMissingEdges() {
+        var shared = new LinkContext(0, "Alpha", "Beta", "Alpha used Beta in its original design.");
+        var earlier = new LinkContext(0, "Gamma", "Alpha", "Gamma was an early influence on Alpha.");
+        evidenceStore.put(List.of(1L, 2L), List.of(shared));
+        evidenceStore.put(List.of(3L, 1L, 2L), List.of(earlier,
+                new LinkContext(1, shared.fromTitle(), shared.toTitle(), shared.excerpt())));
+        when(gemini.explain("primary", List.of(shared))).thenReturn(Map.of(0, "Alpha used Beta."));
+        when(gemini.explain("primary", List.of(earlier))).thenReturn(Map.of(0, "Gamma influenced Alpha."));
+
+        service.explain(List.of(1L, 2L));
+        assertThat(service.explain(List.of(3L, 1L, 2L)).explanations()).extracting(Edge::explanation)
+                .containsExactly("Gamma influenced Alpha.", "Alpha used Beta.");
+        service.explain(List.of(3L, 1L, 2L));
+        verify(gemini).explain("primary", List.of(shared));
+        verify(gemini).explain("primary", List.of(earlier));
+        verifyNoInteractions(wiki);
+    }
+
+    @Test
+    void regeneratesAnExplanationWhenTheExcerptChanges() {
+        List<Long> ids = List.of(1L, 2L);
+        var first = new LinkContext(0, "Alpha", "Beta", "Alpha used Beta in its original design.");
+        var changed = new LinkContext(0, "Alpha", "Beta", "Alpha later replaced Beta with Gamma.");
+        evidenceStore.put(ids, List.of(first));
+        when(gemini.explain("primary", List.of(first))).thenReturn(Map.of(0, "Alpha used Beta."));
+        when(gemini.explain("primary", List.of(changed))).thenReturn(Map.of(0, "Alpha replaced Beta."));
+
+        service.explain(ids);
+        evidenceStore.put(ids, List.of(changed));
+
+        assertThat(service.explain(ids).explanations().getFirst().explanation()).isEqualTo("Alpha replaced Beta.");
+        verify(gemini).explain("primary", List.of(changed));
+    }
+
+    @Test
     void limitsDisplayedEvidenceToOneHundredWords() {
         String firstHundred = "word ".repeat(100).stripTrailing();
         var context = new LinkContext(0, "Alpha", "Beta", firstHundred + " omitted");

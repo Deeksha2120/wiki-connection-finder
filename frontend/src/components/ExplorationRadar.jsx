@@ -43,7 +43,7 @@ const ExploredTopic = memo(function ExploredTopic({ article, capacity, latest })
   );
 });
 
-const ElapsedTime = memo(function ElapsedTime({ startedAt }) {
+const SearchClock = memo(function SearchClock({ startedAt }) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     const update = () => setElapsed(Math.floor((performance.now() - startedAt) / 1000));
@@ -53,7 +53,15 @@ const ElapsedTime = memo(function ElapsedTime({ startedAt }) {
   }, [startedAt]);
 
   const elapsedLabel = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
-  return <span aria-label={`Elapsed time ${elapsedLabel}`}>{elapsedLabel}</span>;
+  return (
+    <>
+      <span className="radar-mobile-loader" role="progressbar" aria-label="Finding a connection">
+        <span className="radar-loader-track" style={{ '--loader-position': `${(elapsed % 5) * 20}%` }}
+          data-pulse={elapsed % 2 === 0} />
+      </span>
+      <span aria-label={`Elapsed time ${elapsedLabel}`}>{elapsedLabel}</span>
+    </>
+  );
 });
 
 export function ExplorationRadar({ explored, startedAt, capacity }) {
@@ -64,14 +72,6 @@ export function ExplorationRadar({ explored, startedAt, capacity }) {
       <div className="radar">
         <div className="radar-face" aria-hidden="true">
           <div className="radar-sweep" />
-          <svg className="radar-mobile-sweep" viewBox="0 0 100 100" focusable="false">
-            <g>
-              <path d="M50 50 L22 12 A47 47 0 0 1 50 3 Z" />
-              <line x1="50" y1="50" x2="50" y2="3" />
-              <animateTransform attributeName="transform" type="rotate" from="0 50 50"
-                to="360 50 50" dur="2.55s" repeatCount="indefinite" />
-            </g>
-          </svg>
           <div className="radar-crosshair" />
           {explored.length === 0 && Array.from({ length: capacity }, (_, slot) => (
             <IdleBlip key={slot} slot={slot} />
@@ -88,7 +88,7 @@ export function ExplorationRadar({ explored, startedAt, capacity }) {
       </div>
       <div className="radar-progress">
         <span>{expanded} {expanded === 1 ? 'article' : 'articles'} explored</span>
-        <ElapsedTime startedAt={startedAt} />
+        <SearchClock startedAt={startedAt} />
       </div>
     </div>
   );

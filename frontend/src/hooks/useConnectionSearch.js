@@ -6,6 +6,22 @@ import { searchArticles } from '../api/searchArticles.js';
 import { getExampleArticle, preloadExampleArticles } from '../api/exampleArticles.js';
 
 const RECENT_ARTICLE_COUNT = 4;
+const MIN_LOADING_MS = 7_000;
+
+function waitForMinimumLoading(startedAt, signal) {
+  const remaining = MIN_LOADING_MS - (performance.now() - startedAt);
+  if (remaining <= 0 || signal.aborted) return;
+
+  return new Promise(resolve => {
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    const timer = setTimeout(finish, remaining);
+    signal.addEventListener('abort', finish);
+  });
+}
 
 function cancelRequest(request) {
   request?.controller.abort();
@@ -47,8 +63,9 @@ export function useConnectionSearch() {
     const { signal } = controller;
     const endpoints = { source: source.text, destination: destination.text };
     const timings = createSearchTimings();
+    const startedAt = performance.now();
     setSearch({
-      ...endpoints, stage: 'loading', explored: [], startedAt: performance.now(), radarCapacity: RECENT_ARTICLE_COUNT,
+      ...endpoints, stage: 'loading', explored: [], startedAt, radarCapacity: RECENT_ARTICLE_COUNT,
       timings,
     });
 
@@ -76,19 +93,23 @@ export function useConnectionSearch() {
       return;
     }
     if (signal.aborted) return;
+    timings?.mark('result_received');
+
+    const hasEdges = result.status === 'FOUND' && result.path.length > 1;
+    const pendingExplanations = hasEdges ? explainConnection(result.path, signal).catch(() => null) : null;
+    if (result.status === 'FOUND') await waitForMinimumLoading(startedAt, signal);
+    if (signal.aborted) return;
+
     timings?.mark('result_ready');
     finishAnalytics('completed', result);
 
-    const hasEdges = result.status === 'FOUND' && result.path.length > 1;
     const screen = { ...endpoints, stage: 'result', result, timings };
     setSearch({ ...screen, explanations: [], explanationStatus: hasEdges ? 'loading' : 'ready' });
     if (!hasEdges) return;
 
-    try {
-      const explanations = await explainConnection(result.path, signal);
-      if (!signal.aborted) setSearch({ ...screen, explanations, explanationStatus: 'ready' });
-    } catch {
-      if (!signal.aborted) setSearch({ ...screen, explanations: [], explanationStatus: 'error' });
+    const explanations = await pendingExplanations;
+    if (!signal.aborted) {
+      setSearch({ ...screen, explanations: explanations ?? [], explanationStatus: explanations ? 'ready' : 'error' });
     }
   }, []);
 

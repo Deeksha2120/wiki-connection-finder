@@ -57,7 +57,6 @@
   background: conic-gradient(from -55deg, transparent 0deg, var(--radar-sweep-soft) 14deg, var(--radar-sweep-bright) 54deg, transparent 55deg);
   animation: radar-scan 2.55s linear infinite;
 }
-.radar-mobile-sweep { display: none; }
 .radar-crosshair {
   background: linear-gradient(90deg, transparent 49.7%, var(--radar-grid) 50%, transparent 50.3%),
     linear-gradient(transparent 49.7%, var(--radar-grid) 50%, transparent 50.3%);
@@ -124,6 +123,7 @@
   font-size: .875rem;
   font-variant-numeric: tabular-nums;
 }
+.radar-mobile-loader { display: none; }
 @keyframes radar-idle-blink {
   0%, 100% { opacity: 0; }
   32%, 55% { opacity: .9; }
@@ -135,18 +135,35 @@
 @media (hover: none) and (pointer: coarse) {
   .radar-face { box-shadow: 0 0 12px var(--radar-outer-shadow); }
   .radar-sweep { display: none; }
+  .radar-mobile-loader {
+    display: grid;
+    place-items: center;
+    order: -1;
+    flex: 0 0 100%;
+    margin-bottom: 6px;
+  }
+  .radar-loader-track {
+    position: relative;
+    width: min(100%, 148px);
+    height: 6px;
+    border-radius: 999px;
+    background: var(--radar-grid);
+  }
+  .radar-loader-track::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: var(--loader-position);
+    width: 20%;
+    border-radius: inherit;
+    background: var(--radar-blip);
+  }
   .radar-idle-dot {
     box-shadow: none;
     animation: none;
   }
   .radar-title, .radar-topic[data-latest="false"] .radar-dot { animation: none; }
   .radar-topic[data-latest="true"] .radar-dot { box-shadow: 0 0 6px var(--radar-blip-glow); }
-}
-
-@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {
-  .radar-mobile-sweep { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
-  .radar-mobile-sweep path { fill: var(--radar-sweep-soft); }
-  .radar-mobile-sweep line { stroke: var(--radar-sweep-bright); stroke-width: .8; }
 }
 
 .result-flow {
@@ -250,6 +267,8 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .radar-sweep, .radar-idle-dot, .radar-dot, .radar-title { animation: none; }
+  .radar-loader-track::before { inset-inline-start: 40%; opacity: .65; }
+  .radar-loader-track[data-pulse="true"]::before { opacity: 1; }
 }
 
 .site.results-site {

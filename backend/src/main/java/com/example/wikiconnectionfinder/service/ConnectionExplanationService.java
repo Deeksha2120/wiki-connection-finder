@@ -1,6 +1,9 @@
 package com.example.wikiconnectionfinder.service;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -23,12 +26,16 @@ public class ConnectionExplanationService {
     private static final Logger log = LoggerFactory.getLogger(ConnectionExplanationService.class);
     private static final String UNAVAILABLE = "No explanatory context was found for this hop.";
     private static final int MAX_EVIDENCE_WORDS = 100;
+    private static final int MAX_CACHED_EXPLANATIONS = 256;
+    private static final long CACHE_TTL_NANOS = Duration.ofHours(24).toNanos();
     private static final Pattern WORD = Pattern.compile("(?U)\\S+");
 
     private final WikipediaClient wikipediaClient;
     private final GeminiRankingService gemini;
     private final ConnectionEvidenceStore evidenceStore;
     private final int maxPathArticles;
+    private final LinkedHashMap<ExplanationKey, CachedExplanation> explanationCache =
+            new LinkedHashMap<>(16, 0.75f, true);
 
     public ConnectionExplanationService(WikipediaClient wikipediaClient, GeminiRankingService gemini,
             ConnectionEvidenceStore evidenceStore,
@@ -71,10 +78,33 @@ public class ConnectionExplanationService {
     }
 
     private ConnectionExplanationsResponse explainEdges(List<Long> pageIds, List<LinkContext> contexts) {
-        Map<Integer, String> explanations = contexts.isEmpty() ? Map.of() : gemini.explain(contexts);
+        Map<Integer, String> explanations = new HashMap<>();
+        Map<Integer, ExplanationKey> missingKeys = new HashMap<>();
+        List<LinkContext> missingContexts = new ArrayList<>();
         String[] excerpts = new String[pageIds.size() - 1];
         for (LinkContext context : contexts) {
-            excerpts[context.edgeIndex()] = shortenEvidence(context.excerpt());
+            int index = context.edgeIndex();
+            excerpts[index] = shortenEvidence(context.excerpt());
+            var key = new ExplanationKey(pageIds.get(index), pageIds.get(index + 1), context.fromTitle(),
+                    context.toTitle(), context.excerpt());
+            String cached = cachedExplanation(key);
+            if (cached == null) {
+                missingKeys.put(index, key);
+                missingContexts.add(context);
+            } else {
+                explanations.put(index, cached);
+            }
+        }
+        log.debug("Connection explanations: cacheHits={}, uncachedEdges={}",
+                explanations.size(), missingContexts.size());
+        if (!missingContexts.isEmpty()) {
+            gemini.explain(missingContexts).forEach((index, explanation) -> {
+                ExplanationKey key = missingKeys.get(index);
+                if (key != null && explanation != null && !explanation.isBlank()) {
+                    cacheExplanation(key, explanation);
+                    explanations.put(index, explanation);
+                }
+            });
         }
         List<Edge> edges = new ArrayList<>();
         for (int index = 0; index < excerpts.length; index++) {
@@ -85,6 +115,27 @@ public class ConnectionExplanationService {
             edges.add(new Edge(from, to, text, evidence, "https://en.wikipedia.org/?curid=" + from));
         }
         return new ConnectionExplanationsResponse(List.copyOf(edges));
+    }
+
+    private synchronized String cachedExplanation(ExplanationKey key) {
+        CachedExplanation entry = explanationCache.get(key);
+        if (entry == null) return null;
+        if (System.nanoTime() - entry.createdAt() >= CACHE_TTL_NANOS) {
+            explanationCache.remove(key);
+            return null;
+        }
+        return entry.text();
+    }
+
+    private synchronized void cacheExplanation(ExplanationKey key, String text) {
+        explanationCache.put(key, new CachedExplanation(text, System.nanoTime()));
+        if (explanationCache.size() > MAX_CACHED_EXPLANATIONS) explanationCache.pollFirstEntry();
+    }
+
+    private record ExplanationKey(long from, long to, String fromTitle, String toTitle, String excerpt) {
+    }
+
+    private record CachedExplanation(String text, long createdAt) {
     }
 
     private String shortenEvidence(String excerpt) {
