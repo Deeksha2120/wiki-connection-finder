@@ -64,6 +64,7 @@ button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 4px
 .input-shell svg { flex: none; }
 input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); min-height: 46px; }
 input::placeholder { color: var(--placeholder); }
+.input-shell input:focus::placeholder { color: transparent; }
 .swap { display: grid; place-items: center; border: 1px solid var(--line); background: var(--swap-surface); color: var(--accent); border-radius: 50%; width: 44px; height: 44px; margin-bottom: 2px; }
 .swap:hover { background: var(--swap-hover); }
 .find { min-height: 48px; padding: 0 16px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 9px; color: var(--button-ink); background: var(--accent); font-weight: 750; white-space: nowrap; }

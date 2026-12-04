@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from './Icon.jsx';
 import { useArticleSearch } from '../hooks/useArticleSearch.js';
 
-export function ArticleInput({ label, placeholder, value, onChange, onSelect, selectedArticle,
+export function ArticleInput({ label, value, onChange, onSelect, selectedArticle,
   minCharacters = 3, maxSuggestions = 5 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -67,7 +67,7 @@ export function ArticleInput({ label, placeholder, value, onChange, onSelect, se
       <label htmlFor={id}>{label}</label>
       <div className="input-shell">
         <Icon name="search" />
-        <input id={id} value={value} placeholder={placeholder} autoComplete="off" role="combobox"
+        <input id={id} value={value} placeholder="Search Wikipedia" autoComplete="off" role="combobox"
           aria-autocomplete="list" aria-expanded={expanded} aria-controls={expanded ? `${id}-options` : undefined}
           aria-describedby={message ? hintId : undefined}
           aria-activedescendant={activeArticle ? optionId(active) : undefined}

@@ -57,13 +57,13 @@ export const ConnectionForm = memo(function ConnectionForm({ pairs = [], onSearc
     <div className="interaction">
       <form className="search-card" onSubmit={handleSubmit}>
         <div className="fields">
-          <ArticleInput label="Source" placeholder="e.g. Octopus" value={source.text}
+          <ArticleInput label="Source" value={source.text}
             selectedArticle={source.article}
             onChange={value => editField(setSource, articleField(value))}
             onSelect={article => editField(setSource, articleField(article.title, article))} />
           <button className="swap" type="button" aria-label="Swap source and destination"
             onClick={() => updatePair(destination, source)}><Icon name="swap" /></button>
-          <ArticleInput label="Destination" placeholder="e.g. Jazz" value={destination.text}
+          <ArticleInput label="Destination" value={destination.text}
             selectedArticle={destination.article}
             onChange={value => editField(setDestination, articleField(value))}
             onSelect={article => editField(setDestination, articleField(article.title, article))} />
