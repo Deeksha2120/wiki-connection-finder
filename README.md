@@ -14,8 +14,8 @@
 
 | Landing page | Connection result |
 | --- | --- |
-|<img width="1600" height="899" alt="image" src="https://github.com/user-attachments/assets/f1fdc523-59c5-4cc8-8422-70e3b0f1cfa7" />
- | <img width="959" height="539" alt="image" src="https://github.com/user-attachments/assets/f0b8e34d-3b09-4343-81f2-af833ed6b5dd" />
+|<img width="600" height="899" alt="image" src="https://github.com/user-attachments/assets/f1fdc523-59c5-4cc8-8422-70e3b0f1cfa7" />
+ | <img width="600" height="539" alt="image" src="https://github.com/user-attachments/assets/f0b8e34d-3b09-4343-81f2-af833ed6b5dd" />
  |
 
 
