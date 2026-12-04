@@ -13,11 +13,8 @@
 <p align="center"><strong><a href="https://wikilink-explore.vercel.app/">Try the live demo</a></strong></p>
 
 | Landing page | Connection result |
-| --- | --- |
-|<img width="600" height="899" alt="image" src="https://github.com/user-attachments/assets/f1fdc523-59c5-4cc8-8422-70e3b0f1cfa7" />
- | <img width="600" height="539" alt="image" src="https://github.com/user-attachments/assets/f0b8e34d-3b09-4343-81f2-af833ed6b5dd" />
- |
-
+| :---: | :---: |
+| <img src="https://github.com/user-attachments/assets/f1fdc523-59c5-4cc8-8422-70e3b0f1cfa7" alt="WikiLink landing page with article search and example pairs" width="200" height="300" /> | <img src="https://github.com/user-attachments/assets/f0b8e34d-3b09-4343-81f2-af833ed6b5dd" alt="WikiLink result showing the connection graph and hop evidence" width="334" height="300" /> |
 
 ## Engineering highlights
 
